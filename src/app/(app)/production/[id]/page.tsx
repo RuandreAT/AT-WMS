@@ -47,8 +47,13 @@ export default async function MoPage({ params }: { params: Promise<{ id: string 
             <a className="btn btn-ghost" href={`/print/batch/${mo._id}`} target="_blank" rel="noreferrer">
               <Printer size={15} /> Batch record
             </a>
+            {tasks.length > 0 && (
+              <a className="btn btn-ghost" href={`/print/picking/${mo._id}`} target="_blank" rel="noreferrer">
+                <Printer size={15} /> Picking slip
+              </a>
+            )}
             {s === "PLANNED" && can(role, "production.plan") && (
-              <Action label="Release to floor" className="btn btn-primary" url={`/api/production/${mo._id}/release`} confirm="Allocate released stock (FEFO) and create pick tasks to staging?" success="{tasks} pick tasks created" />
+              <Action label="Release to floor" className="btn btn-primary" url={`/api/production/${mo._id}/release`} confirm="Allocate released stock (FEFO) and create pick tasks to staging?" success="{tasks} pick tasks created for the warehouse. They are on Tasks and the scanner's Pick screen." successLink={{ label: "Print picking slip", href: `/print/picking/${mo._id}` }} />
             )}
             {["RELEASED", "IN_PROGRESS"].includes(s) && mo.shortages.length > 0 && can(role, "production.plan") && (
               <Action
@@ -56,7 +61,8 @@ export default async function MoPage({ params }: { params: Promise<{ id: string 
                 className="btn btn-primary"
                 url={`/api/production/${mo._id}/release`}
                 confirm="Allocate stock QC has released since, first expiry first, and create pick tasks to staging for what is still short?"
-                success="{tasks} pick tasks created"
+                success="{tasks} pick tasks created for the warehouse. They are on Tasks and the scanner's Pick screen."
+                successLink={{ label: "Print picking slip", href: `/print/picking/${mo._id}` }}
               />
             )}
             {["PLANNED", "RELEASED"].includes(s) && can(role, "production.plan") && (

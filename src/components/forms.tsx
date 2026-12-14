@@ -167,6 +167,8 @@ export interface ActionProps {
   redirect?: string;
   /** Show this message after success (`{key}` placeholders allowed). */
   success?: string;
+  /** With `success`: a link offered next to Close, e.g. a document to print (`{key}` placeholders allowed). */
+  successLink?: { label: string; href: string };
   danger?: boolean;
   wide?: boolean;
   disabled?: boolean;
@@ -175,13 +177,14 @@ export interface ActionProps {
 const fill = (tpl: string, data: unknown) => tpl.replace(/\{(\w+)\}/g, (_, k) => String((data as Record<string, unknown>)?.[k] ?? ""));
 
 /** A button that calls the API, optionally after a confirmation or a small form. */
-export function Action({ url, method = "POST", label, title, body, fields, confirm, intro, submitLabel, className = "btn btn-ghost", redirect, success, danger, wide, disabled }: ActionProps) {
+export function Action({ url, method = "POST", label, title, body, fields, confirm, intro, submitLabel, className = "btn btn-ghost", redirect, success, successLink, danger, wide, disabled }: ActionProps) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [values, setValues] = useState<Values>(() => initial(fields ?? []));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  const [doneLink, setDoneLink] = useState<string | null>(null);
   const needsDialog = !!fields?.length || !!confirm || !!intro;
 
   const run = async () => {
@@ -189,8 +192,10 @@ export function Action({ url, method = "POST", label, title, body, fields, confi
     setError(null);
     try {
       const res = await api(url, { method, json: { ...(body ?? {}), ...toBody(fields ?? [], values) } });
-      if (success) setDone(fill(success, res));
-      else setOpen(false);
+      if (success) {
+        setDone(fill(success, res));
+        setDoneLink(successLink ? fill(successLink.href, res) : null);
+      } else setOpen(false);
       if (redirect) router.push(fill(redirect, res));
       else router.refresh();
       setValues(initial(fields ?? []));
@@ -225,8 +230,13 @@ export function Action({ url, method = "POST", label, title, body, fields, confi
           {done ? (
             <div>
               <p className="text-[14px] text-ink-800">{done}</p>
-              <div className="mt-4 flex justify-end">
-                <button className="btn btn-primary" onClick={() => setOpen(false)}>
+              <div className="mt-4 flex justify-end gap-2">
+                {successLink && doneLink && (
+                  <a className="btn btn-primary" href={doneLink} target="_blank" rel="noreferrer">
+                    {successLink.label}
+                  </a>
+                )}
+                <button className={`btn ${successLink && doneLink ? "btn-ghost" : "btn-primary"}`} onClick={() => setOpen(false)}>
                   Close
                 </button>
               </div>
