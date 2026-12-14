@@ -485,6 +485,13 @@ export interface LotDoc {
   version: number;
 }
 
+export interface LpnReservation {
+  refType: "PRODUCTION_ORDER";
+  refId: ObjectId;
+  refCode: string;
+  qty: number;
+}
+
 export interface LpnDoc {
   _id: ObjectId;
   siteId: ObjectId;
@@ -510,6 +517,12 @@ export interface LpnDoc {
   parentLpnId?: ObjectId | null;
   /** Set while the LPN is picked and staged for one order. */
   reservedFor?: { refType: "PRODUCTION_ORDER" | "SALES_ORDER"; refId: ObjectId; refCode: string } | null;
+  /**
+   * Production orders a staged whole pallet is held for, and how much of it each still needs.
+   * The pallet keeps its LPN; each order takes its own quantity at the tank. allocatedQty is the
+   * total of these plus any allocation for picks not yet made.
+   */
+  reservations?: LpnReservation[] | null;
   source: "RECEIPT" | "PRODUCTION" | "FILL" | "SPLIT";
   sourceRefId?: ObjectId | null;
   createdAt: Date;
