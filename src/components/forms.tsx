@@ -117,12 +117,23 @@ export function Fields({ fields, values, set }: { fields: FieldSpec[]; values: V
 
 export function Modal({ title, onClose, children, wide }: { title: ReactNode; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  // Callers pass a new onClose on every render; keep the latest without re-running the effects.
+  const close = useRef(onClose);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    ref.current?.querySelector<HTMLElement>("input,select,textarea,button")?.focus();
-    return () => window.removeEventListener("keydown", onKey);
+    close.current = onClose;
   }, [onClose]);
+  // Focus the first field once, when the dialog opens. Running this on every render pulled the
+  // cursor out of whatever box the user was typing in.
+  useEffect(() => {
+    const first = body.current?.querySelector<HTMLElement>("input:not([type=hidden]):not([disabled]),select:not([disabled]),textarea:not([disabled]),button:not([disabled])");
+    (first ?? ref.current?.querySelector<HTMLElement>("button"))?.focus();
+  }, []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close.current();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-ink-900/40 px-3 py-10" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div ref={ref} role="dialog" aria-modal="true" className={`rise-in w-full ${wide ? "max-w-3xl" : "max-w-lg"} rounded-xl bg-white shadow-modal`}>
@@ -132,7 +143,9 @@ export function Modal({ title, onClose, children, wide }: { title: ReactNode; on
             <X size={16} />
           </button>
         </div>
-        <div className="px-5 py-4">{children}</div>
+        <div ref={body} className="px-5 py-4">
+          {children}
+        </div>
       </div>
     </div>
   );

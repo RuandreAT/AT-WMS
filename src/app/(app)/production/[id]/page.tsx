@@ -50,6 +50,15 @@ export default async function MoPage({ params }: { params: Promise<{ id: string 
             {s === "PLANNED" && can(role, "production.plan") && (
               <Action label="Release to floor" className="btn btn-primary" url={`/api/production/${mo._id}/release`} confirm="Allocate released stock (FEFO) and create pick tasks to staging?" success="{tasks} pick tasks created" />
             )}
+            {["RELEASED", "IN_PROGRESS"].includes(s) && mo.shortages.length > 0 && can(role, "production.plan") && (
+              <Action
+                label="Allocate shortages"
+                className="btn btn-primary"
+                url={`/api/production/${mo._id}/release`}
+                confirm="Allocate stock QC has released since, first expiry first, and create pick tasks to staging for what is still short?"
+                success="{tasks} pick tasks created"
+              />
+            )}
             {["PLANNED", "RELEASED"].includes(s) && can(role, "production.plan") && (
               <Action label="Cancel order" danger url={`/api/production/${mo._id}/cancel`} fields={[{ name: "reason", label: "Reason", type: "textarea", required: true }]} submitLabel="Cancel order" />
             )}
@@ -139,7 +148,7 @@ export default async function MoPage({ params }: { params: Promise<{ id: string 
                 );
               })}
             </Table>
-            {mo.shortages.length > 0 && <p className="p-3 text-[13px] font-semibold text-danger">Short of released stock: {mo.shortages.map((x) => `${x.itemCode} ${x.short} ${x.uom}`).join(", ")}. Release more stock through QC, then re-release.</p>}
+            {mo.shortages.length > 0 && <p className="p-3 text-[13px] font-semibold text-danger">Short of released stock: {mo.shortages.map((x) => `${x.itemCode} ${x.short} ${x.uom}`).join(", ")}. Once QC releases more stock, press Allocate shortages to create its pick tasks.</p>}
           </Card>
           {mo.checks.length > 0 && (
             <Card title="In-process checks" pad={false}>
@@ -257,6 +266,7 @@ export default async function MoPage({ params }: { params: Promise<{ id: string 
                     <td className="mono text-[12px]">
                       {t.code}
                       <div>{t.lpnCode}</div>
+                      {t.fromLocationCode && <div className="text-ink-600">from {t.fromLocationCode}</div>}
                     </td>
                     <td className="text-[12px]">{t.itemName}</td>
                     <td className="num">{fmt.qty(t.qty)}</td>
