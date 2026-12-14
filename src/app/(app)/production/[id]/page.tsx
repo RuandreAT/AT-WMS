@@ -8,6 +8,9 @@ import { ScanBox } from "@/components/ScanBox";
 import { Card, fmt, KV, PageHeader, Pill, Table } from "@/components/ui";
 import { can } from "@/lib/auth/permissions";
 import { pageCtxWith } from "@/lib/page";
+import { siteSettings } from "@/domain/context";
+import { deviationReasons } from "@/domain/deviations";
+import { signOffProblems, verifyProblems } from "@/domain/production";
 
 const STEPS = ["PLANNED", "RELEASED", "IN_PROGRESS", "MIXED", "VERIFIED", "FILLING", "COMPLETED"];
 const STEP_LABEL: Record<string, string> = { PLANNED: "Planned", RELEASED: "Picking", IN_PROGRESS: "Mixing", MIXED: "Signed off", VERIFIED: "Verified", FILLING: "Filling", COMPLETED: "Completed" };
@@ -26,12 +29,34 @@ export default async function MoPage({ params }: { params: Promise<{ id: string 
     c.lpns.find({ _id: { $in: mo.fills.flatMap((f) => f.lpnIds) } }).sort({ code: 1 }).toArray(),
     c.lpns.find({ "reservedFor.refId": mo._id, status: "STAGED" }).toArray(),
   ]);
+  const [settings, reasons] = await Promise.all([siteSettings(ctx), deviationReasons(ctx)]);
   const lots = await c.lots.find({ _id: { $in: inputs.map((i) => i.inputLotId) } }, { projection: { supplierBatch: 1, supplierName: 1 } }).toArray();
   const role = ctx.user.role;
   const tz = ctx.site.timezone;
   const s = mo.status;
   const stepIdx = STEPS.indexOf(s);
   const exec = can(role, "production.execute");
+  const canOverride = can(role, "production.override");
+  const reasonOptions = reasons.map((r) => ({ value: r.code, label: `${r.code.replace(/_/g, " ")}: ${r.description}` }));
+  const so = signOffProblems(mo, settings.consumeTolerancePct);
+  const soItems = [
+    ...so.missing.map((l) => `${l.itemName}: ${+(l.requiredQty - l.consumedQty).toFixed(3)} ${l.uom} not added`),
+    ...so.unchecked.map((ch) => `${ch.name} not recorded`),
+    ...so.failed.map((ch) => `${ch.name} ${ch.value ?? ch.text} out of specification`),
+  ];
+  const soBlocked = so.missing.length > 0 || so.unchecked.length > 0;
+  const vp = verifyProblems(mo, ctx.user._id);
+  const vItems = [...(vp.fourEyes ? ["You signed off this batch yourself: verifying it too waives the four-eyes check"] : []), ...vp.failed.map((ch) => `${ch.name} ${ch.value ?? ch.text} out of specification`)];
+  const deviationIntro = (items: string[], text: string) => (
+    <div className="space-y-2">
+      <ul className="list-disc rounded-md bg-[#fbf1dc] py-2 pl-7 pr-3 text-[13px] font-semibold text-ink-800">
+        {items.map((x) => (
+          <li key={x}>{x}</li>
+        ))}
+      </ul>
+      <p>{text}</p>
+    </div>
+  );
   return (
     <>
       <PageHeader
@@ -68,7 +93,24 @@ export default async function MoPage({ params }: { params: Promise<{ id: string 
             {["PLANNED", "RELEASED"].includes(s) && can(role, "production.plan") && (
               <Action label="Cancel order" danger url={`/api/production/${mo._id}/cancel`} fields={[{ name: "reason", label: "Reason", type: "textarea", required: true }]} submitLabel="Cancel order" />
             )}
-            {s === "IN_PROGRESS" && exec && (
+            {s === "IN_PROGRESS" && exec && soItems.length > 0 && (
+              <Action
+                label="Sign off with deviation"
+                className={soBlocked ? "btn btn-primary" : "btn btn-ghost"}
+                url={`/api/production/${mo._id}/signoff`}
+                wide
+                intro={deviationIntro(soItems, "A supervisor approves letting this through. It is recorded as a deviation on the batch record, with the reason and the supervisor's e-signature.")}
+                fields={[
+                  { name: "actualQty", label: `Final batch volume (${mo.uom})`, type: "number", required: true, step: "any", min: 0, defaultValue: mo.plannedQty },
+                  { name: "reasonCode", label: "Deviation reason", type: "select", required: true, options: reasonOptions },
+                  { name: "note", label: "Note: what happened and what was decided", type: "textarea", required: true },
+                  { name: "supervisorUsername", label: "Approving supervisor's username", type: "text", required: true, defaultValue: canOverride ? ctx.user.username : "" },
+                  { name: "supervisorPassword", label: "Supervisor's password (e-signature)", type: "password", required: true },
+                ]}
+                submitLabel="Sign off with deviation"
+              />
+            )}
+            {s === "IN_PROGRESS" && exec && !soBlocked && (
               <Action
                 label="Operator sign-off"
                 className="btn btn-primary"
@@ -78,7 +120,22 @@ export default async function MoPage({ params }: { params: Promise<{ id: string 
                 submitLabel="Sign off"
               />
             )}
-            {s === "MIXED" && can(role, "production.verify") && (
+            {s === "MIXED" && can(role, "production.verify") && canOverride && vItems.length > 0 && (
+              <Action
+                label="Verify with deviation"
+                className="btn btn-primary"
+                url={`/api/production/${mo._id}/verify`}
+                wide
+                intro={deviationIntro(vItems, "You can let this through as a deviation. The reason, note and your e-signature are recorded on the batch record.")}
+                fields={[
+                  { name: "reasonCode", label: "Deviation reason", type: "select", required: true, options: reasonOptions, defaultValue: vp.fourEyes && !vp.failed.length ? "NO_SECOND_PERSON" : undefined },
+                  { name: "note", label: "Note: why this is acceptable", type: "textarea", required: true },
+                  { name: "password", label: "Your password (e-signature)", type: "password", required: true },
+                ]}
+                submitLabel="Verify with deviation"
+              />
+            )}
+            {s === "MIXED" && can(role, "production.verify") && !(canOverride && vItems.length > 0) && (
               <Action
                 label="Supervisor verify"
                 className="btn btn-primary"
@@ -178,6 +235,26 @@ export default async function MoPage({ params }: { params: Promise<{ id: string 
                           submitLabel="Save"
                         />
                       )}
+                    </td>
+                  </tr>
+                ))}
+              </Table>
+            </Card>
+          )}
+          {(mo.deviations ?? []).length > 0 && (
+            <Card title="Deviations" pad={false}>
+              <Table head={["Stage", "Reason", "What was let through", "Approved by"]}>
+                {mo.deviations!.map((d, i) => (
+                  <tr key={i}>
+                    <td className="text-[12px]">{d.stage === "SIGN_OFF" ? "Operator sign-off" : "Supervisor verify"}</td>
+                    <td>
+                      <Pill value={d.reasonCode} tone="warn" />
+                      <div className="mt-1 text-[12px] text-ink-600">{d.note}</div>
+                    </td>
+                    <td className="text-[12px]">{d.items.join("; ")}</td>
+                    <td className="text-[12px]">
+                      {d.approvedBy.name}, {fmt.dateTime(d.at, tz)}
+                      {d.fourEyesWaived && <div className="font-semibold text-warn">Four-eyes waived</div>}
                     </td>
                   </tr>
                 ))}

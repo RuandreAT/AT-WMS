@@ -328,7 +328,7 @@ export interface RecipeDoc {
 
 export interface ReasonCodeDoc {
   _id: ObjectId;
-  category: "ADJUSTMENT" | "HOLD" | "REJECT" | "COUNT" | "UNPLANNED_RECEIPT" | "MOVE" | "SCRAP";
+  category: "ADJUSTMENT" | "HOLD" | "REJECT" | "COUNT" | "UNPLANNED_RECEIPT" | "MOVE" | "SCRAP" | "DEVIATION";
   code: string;
   description: string;
   active: boolean;
@@ -786,6 +786,21 @@ export interface MoFill {
   lpnIds: ObjectId[];
 }
 
+export interface MoDeviation {
+  at: Date;
+  stage: "SIGN_OFF" | "VERIFY";
+  reasonCode: string;
+  reasonText: string;
+  note: string;
+  /** What was let through, as shown at the time ("pH 5.4, spec 5.5 to 6.5"). */
+  items: string[];
+  /** Codes of failed checks this deviation accepted. */
+  checkCodes: string[];
+  fourEyesWaived: boolean;
+  approvedBy: Stamp;
+  recordedBy: Stamp;
+}
+
 export interface ProductionOrderDoc {
   _id: ObjectId;
   siteId: ObjectId;
@@ -813,6 +828,8 @@ export interface ProductionOrderDoc {
   actualQty?: number | null;
   operatorSignOff?: Stamp | null;
   supervisorVerification?: Stamp | null;
+  /** Steps a supervisor let through although something was missing or out of spec. */
+  deviations?: MoDeviation[];
   fills: MoFill[];
   events: StatusEvent[];
   notes?: string | null;

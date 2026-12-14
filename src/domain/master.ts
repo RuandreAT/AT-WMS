@@ -374,7 +374,7 @@ export const containerTypeSchema = z.object({
 });
 
 export const reasonCodeSchema = z.object({
-  category: z.enum(["ADJUSTMENT", "HOLD", "REJECT", "COUNT", "UNPLANNED_RECEIPT", "MOVE", "SCRAP"]),
+  category: z.enum(["ADJUSTMENT", "HOLD", "REJECT", "COUNT", "UNPLANNED_RECEIPT", "MOVE", "SCRAP", "DEVIATION"]),
   code: upperCode(/^[A-Z0-9_]{2,40}$/, "Code: capitals, numbers, underscores"),
   description: z.string().trim().min(1).max(200),
   active: z.boolean().default(true),

@@ -10,6 +10,7 @@ import { ObjectId, type Db } from "mongodb";
 import { col } from "../collections";
 import type { DgGroup, LocationDoc, LocationType, QcSpecDoc, SiteDoc, SpecParameter, Uom } from "../types";
 import { DEFAULT_SETTINGS } from "@/domain/context";
+import { DEVIATION_REASONS } from "@/domain/deviations";
 import { parseRange } from "@/domain/qc-rules";
 import rawMaterials from "./raw-materials.json";
 
@@ -35,7 +36,7 @@ export const CONTAINER_TYPES: { code: string; name: string; capacity: number; uo
   { code: "PALLET", name: "Pallet (mixed)", capacity: 1, uom: "EA", isBulk: false },
 ];
 
-export const REASON_CODES: { category: "ADJUSTMENT" | "HOLD" | "REJECT" | "COUNT" | "UNPLANNED_RECEIPT" | "MOVE" | "SCRAP"; code: string; description: string }[] = [
+export const REASON_CODES: { category: "ADJUSTMENT" | "HOLD" | "REJECT" | "COUNT" | "UNPLANNED_RECEIPT" | "MOVE" | "SCRAP" | "DEVIATION"; code: string; description: string }[] = [
   { category: "ADJUSTMENT", code: "DAMAGED", description: "Damaged in storage or handling" },
   { category: "ADJUSTMENT", code: "SPILLAGE", description: "Spillage or leak" },
   { category: "ADJUSTMENT", code: "FOUND", description: "Stock found" },
@@ -58,6 +59,7 @@ export const REASON_CODES: { category: "ADJUSTMENT" | "HOLD" | "REJECT" | "COUNT
   { category: "MOVE", code: "REORGANISE", description: "Warehouse reorganisation" },
   { category: "SCRAP", code: "EXPIRED", description: "Expired stock disposed" },
   { category: "SCRAP", code: "PROCESS_LOSS", description: "Process loss in production" },
+  ...DEVIATION_REASONS.map((r) => ({ category: "DEVIATION" as const, ...r })),
 ];
 
 type LocSpec = Omit<LocationDoc, "_id" | "siteId" | "createdAt" | "updatedAt" | "holdCount" | "active" | "blocked" | "sequence"> & { blocked?: boolean };

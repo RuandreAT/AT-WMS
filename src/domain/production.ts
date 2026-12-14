@@ -15,11 +15,13 @@
 import { ObjectId } from "mongodb";
 import { withTransaction } from "@/db/client";
 import { col } from "@/db/collections";
-import type { GenealogyDoc, InspectionResult, LotDoc, LpnDoc, MoCheckResult, MoLine, ProductionOrderDoc } from "@/db/types";
+import type { GenealogyDoc, InspectionResult, LotDoc, LpnDoc, MoCheckResult, MoDeviation, MoLine, ProductionOrderDoc } from "@/db/types";
+import { can } from "@/lib/auth/permissions";
 import { codes } from "./codes";
 import { audit, DomainError, ledger, notFound, requirePerm, round3, siteSettings, stamp, type Ctx } from "./context";
 import { cancelPickTaskInTxn, allocateToTasks } from "./picking";
 import { assertUsable, evaluateGate, loadForGate } from "./qc-gate";
+import { buildDeviation, wantsOverride, type OverrideInput } from "./deviations";
 import { eSign } from "./qc";
 import { createInspectionForLot, createPutawayTasks } from "./receiving";
 import { convert } from "./uom";
@@ -410,21 +412,62 @@ export async function recordCheck(ctx: Ctx, id: string, input: { code: string; v
   return checks.find((ch) => ch.code === input.code)!;
 }
 
-/** The operator confirms everything is in and records the final batch volume. */
-export async function operatorSignOff(ctx: Ctx, id: string, input: { actualQty: number }) {
+const fmtNum = (n: number | null | undefined) => (n == null ? "-" : String(n));
+const limits = (ch: MoCheckResult) =>
+  ch.lower != null || ch.upper != null ? `${fmtNum(ch.lower)} to ${fmtNum(ch.upper)}${ch.unit ? ` ${ch.unit}` : ""}` : `"${ch.expectedText ?? "pass"}"`;
+const failedText = (ch: MoCheckResult) => `${ch.name} ${ch.value ?? ch.text} (spec ${limits(ch)})`;
+
+/** What stands in the way of operator sign-off, and of supervisor verification. */
+export function signOffProblems(mo: ProductionOrderDoc, consumeTolerancePct: number) {
+  const missing = mo.lines.filter((l) => l.consumedQty < l.requiredQty * (1 - Math.max(l.tolerancePct, consumeTolerancePct) / 100) - 1e-9);
+  const unchecked = mo.checks.filter((ch) => ch.pass === null);
+  const failed = mo.checks.filter((ch) => ch.pass === false);
+  return { missing, unchecked, failed };
+}
+
+export function verifyProblems(mo: ProductionOrderDoc, userId: ObjectId) {
+  const accepted = new Set((mo.deviations ?? []).flatMap((d) => d.checkCodes));
+  const failed = mo.checks.filter((ch) => ch.pass === false && !accepted.has(ch.code));
+  const fourEyes = !!mo.operatorSignOff?.userId.equals(userId);
+  return { failed, fourEyes };
+}
+
+/**
+ * The operator confirms everything is in and records the final batch volume. If a material is
+ * short or a check is missing, a supervisor can let it through with a deviation (reason code,
+ * note and the supervisor's password).
+ */
+export async function operatorSignOff(ctx: Ctx, id: string, input: { actualQty: number; override?: OverrideInput | null }) {
   requirePerm(ctx, "production.execute");
+  if (!(input.actualQty > 0)) throw new DomainError("BAD_QTY", "Enter the final batch volume");
+  const settings0 = await siteSettings(ctx);
+  const pre = await loadMo(ctx, id);
+  const deviation = wantsOverride(input.override)
+    ? await (async () => {
+        const p = signOffProblems(pre, settings0.consumeTolerancePct);
+        const items = [
+          ...p.missing.map((l) => `${l.itemName}: ${round3(l.requiredQty - l.consumedQty)} ${l.uom} not added (${round3(l.consumedQty)} of ${l.requiredQty})`),
+          ...p.unchecked.map((ch) => `${ch.name} not recorded`),
+          ...p.failed.map((ch) => `${failedText(ch)} out of specification`),
+        ];
+        if (!items.length) throw new DomainError("NO_DEVIATION", "Nothing is missing or out of specification. Sign off without a deviation.");
+        return buildDeviation(ctx, input.override!, { stage: "SIGN_OFF", items, checkCodes: p.failed.map((ch) => ch.code), fourEyesWaived: false });
+      })()
+    : null;
   return withTransaction(ctx.db, async (session) => {
     const c = col(ctx.db);
     const settings = await siteSettings(ctx, session);
     const mo = await loadMo(ctx, id, session);
     if (mo.status !== "IN_PROGRESS") throw new DomainError("MO_STATE", "Sign off when all materials are in the tank");
-    const missing = mo.lines.filter((l) => l.consumedQty < l.requiredQty * (1 - Math.max(l.tolerancePct, settings.consumeTolerancePct) / 100) - 1e-9);
-    if (missing.length) {
-      throw new DomainError("LINES_INCOMPLETE", `Still to add: ${missing.map((l) => `${l.itemName} (${round3(l.requiredQty - l.consumedQty)} ${l.uom})`).join(", ")}`, 409);
+    if (mo.version !== pre.version) throw new DomainError("CONFLICT", "The order changed just now. Check it and sign off again.", 409);
+    const { missing, unchecked } = signOffProblems(mo, settings.consumeTolerancePct);
+    if (!deviation) {
+      const hint = " A supervisor can sign off with a deviation.";
+      if (missing.length) {
+        throw new DomainError("LINES_INCOMPLETE", `Still to add: ${missing.map((l) => `${l.itemName} (${round3(l.requiredQty - l.consumedQty)} ${l.uom})`).join(", ")}.${hint}`, 409);
+      }
+      if (unchecked.length) throw new DomainError("CHECKS_INCOMPLETE", `Record: ${unchecked.map((ch) => ch.name).join(", ")}.${hint}`, 409);
     }
-    const unchecked = mo.checks.filter((ch) => ch.pass === null);
-    if (unchecked.length) throw new DomainError("CHECKS_INCOMPLETE", `Record: ${unchecked.map((ch) => ch.name).join(", ")}`, 409);
-    if (!(input.actualQty > 0)) throw new DomainError("BAD_QTY", "Enter the final batch volume");
     const tank = await c.locations.findOne({ _id: mo.tankLocationId }, { session });
     if (tank?.capacityQty && input.actualQty > tank.capacityQty * 1.02) throw new DomainError("TANK_CAPACITY", `${input.actualQty} is more than ${tank.code} holds`);
     const now = new Date();
@@ -438,34 +481,74 @@ export async function operatorSignOff(ctx: Ctx, id: string, input: { actualQty: 
       [{ type: "PRODUCE", lpnId: bulk._id, lpnCode: bulk.code, lotId: bulk.lotId, lotCode: bulk.lotCode, itemId: bulk.itemId, itemCode: bulk.itemCode, qtyDelta: round3(qty - bulk.qty), qtyAfter: qty, uom: bulk.uom, toLocationId: mo.tankLocationId, toLocationCode: mo.tankCode, refType: "PRODUCTION_ORDER", refId: mo._id, refCode: mo.code }],
       session,
     );
-    await c.productionOrders.updateOne(
+    const events = [
+      ...(deviation ? [{ status: "DEVIATION", at: now, by: deviation.approvedBy.name, note: `${deviation.reasonCode}: ${deviation.note}` }] : []),
+      { status: "MIXED", at: now, by: ctx.user.name, note: `${qty} ${mo.uom} in ${mo.tankCode}` },
+    ];
+    const res = await c.productionOrders.updateOne(
       { _id: mo._id, version: mo.version },
-      { $set: { status: "MIXED", actualQty: qty, operatorSignOff: stamp(ctx, now), updatedAt: now }, $push: { events: { status: "MIXED", at: now, by: ctx.user.name, note: `${qty} ${mo.uom} in ${mo.tankCode}` } }, $inc: { version: 1 } },
+      {
+        $set: { status: "MIXED", actualQty: qty, operatorSignOff: stamp(ctx, now), updatedAt: now },
+        $push: { events: { $each: events }, ...(deviation ? { deviations: deviation } : {}) },
+        $inc: { version: 1 },
+      },
       { session },
     );
+    if (!res.modifiedCount) throw new DomainError("CONFLICT", "The order changed just now. Check it and sign off again.", 409);
     await audit(ctx, { action: "MO_OPERATOR_SIGNOFF", entityType: "PRODUCTION_ORDER", entityId: mo._id, entityCode: mo.code, details: { actualQty: qty } }, session);
+    if (deviation) {
+      await audit(ctx, { action: "MO_DEVIATION", entityType: "PRODUCTION_ORDER", entityId: mo._id, entityCode: mo.code, details: { stage: deviation.stage, reason: deviation.reasonCode, note: deviation.note, items: deviation.items, approvedBy: deviation.approvedBy.name } }, session);
+    }
   });
 }
 
-export async function supervisorVerify(ctx: Ctx, id: string, input: { password: string }) {
+/**
+ * The supervisor verifies with their password. A different person must verify unless a user
+ * with production.override waives it with a deviation; failed checks also need a deviation,
+ * unless one was already given at sign-off.
+ */
+export async function supervisorVerify(ctx: Ctx, id: string, input: { password: string; override?: OverrideInput | null }) {
   requirePerm(ctx, "production.verify");
   await eSign(ctx, input.password);
   const c = col(ctx.db);
   const mo = await loadMo(ctx, id);
   if (mo.status !== "MIXED") throw new DomainError("MO_STATE", "The operator must sign off first");
-  if (mo.operatorSignOff?.userId.equals(ctx.user._id)) {
-    throw new DomainError("FOUR_EYES", "The supervisor who verifies must be a different person from the operator who signed off", 409);
-  }
-  const failed = mo.checks.filter((ch) => ch.pass === false);
-  if (failed.length) {
-    throw new DomainError("CHECKS_FAILED", `Out of specification: ${failed.map((f) => `${f.name} ${f.value ?? f.text}`).join(", ")}. Adjust the batch and re-test, or refer it to QC.`, 409);
+  const { failed, fourEyes } = verifyProblems(mo, ctx.user._id);
+  let deviation: MoDeviation | null = null;
+  if (wantsOverride(input.override)) {
+    if (!can(ctx.user.role, "production.override")) throw new DomainError("NOT_ALLOWED", "You may not approve production deviations", 403);
+    const items = [...(fourEyes ? ["Verified by the same person who signed off"] : []), ...failed.map((ch) => `${failedText(ch)} out of specification`)];
+    if (!items.length) throw new DomainError("NO_DEVIATION", "Nothing needs a deviation. Verify without one.");
+    deviation = await buildDeviation(
+      ctx,
+      { ...input.override, supervisorUsername: null, supervisorPassword: input.password },
+      { stage: "VERIFY", items, checkCodes: failed.map((ch) => ch.code), fourEyesWaived: fourEyes },
+    );
+  } else {
+    const hint = can(ctx.user.role, "production.override") ? " You can verify with a deviation instead." : "";
+    if (fourEyes) throw new DomainError("FOUR_EYES", `The supervisor who verifies must be a different person from the operator who signed off.${hint}`, 409);
+    if (failed.length) {
+      throw new DomainError("CHECKS_FAILED", `Out of specification: ${failed.map((f) => `${f.name} ${f.value ?? f.text}`).join(", ")}. Adjust the batch and re-test, or refer it to QC.${hint}`, 409);
+    }
   }
   const now = new Date();
-  await c.productionOrders.updateOne(
+  const events = [
+    ...(deviation ? [{ status: "DEVIATION", at: now, by: ctx.user.name, note: `${deviation.reasonCode}: ${deviation.note}` }] : []),
+    { status: "VERIFIED", at: now, by: ctx.user.name },
+  ];
+  const res = await c.productionOrders.updateOne(
     { _id: mo._id, version: mo.version },
-    { $set: { status: "VERIFIED", supervisorVerification: stamp(ctx, now), updatedAt: now }, $push: { events: { status: "VERIFIED", at: now, by: ctx.user.name } }, $inc: { version: 1 } },
+    {
+      $set: { status: "VERIFIED", supervisorVerification: stamp(ctx, now), updatedAt: now },
+      $push: { events: { $each: events }, ...(deviation ? { deviations: deviation } : {}) },
+      $inc: { version: 1 },
+    },
   );
-  await audit(ctx, { action: "MO_VERIFIED", entityType: "PRODUCTION_ORDER", entityId: mo._id, entityCode: mo.code, details: { signature: "PASSWORD" } });
+  if (!res.modifiedCount) throw new DomainError("CONFLICT", "The order changed just now. Reload and verify again.", 409);
+  await audit(ctx, { action: "MO_VERIFIED", entityType: "PRODUCTION_ORDER", entityId: mo._id, entityCode: mo.code, details: { signature: "PASSWORD", deviation: deviation?.reasonCode ?? null } });
+  if (deviation) {
+    await audit(ctx, { action: "MO_DEVIATION", entityType: "PRODUCTION_ORDER", entityId: mo._id, entityCode: mo.code, details: { stage: deviation.stage, reason: deviation.reasonCode, note: deviation.note, items: deviation.items, fourEyesWaived: deviation.fourEyesWaived } });
+  }
 }
 
 /** Fills containers from the tank. Finished goods share the batch number and start in QUARANTINE. */

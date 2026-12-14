@@ -225,7 +225,7 @@ export const COLLECTIONS: CollectionDef[] = [
   {
     name: "reason_codes",
     validator: v(["category", "code", "description", "active"], {
-      category: oneOf(["ADJUSTMENT", "HOLD", "REJECT", "COUNT", "UNPLANNED_RECEIPT", "MOVE", "SCRAP"]),
+      category: oneOf(["ADJUSTMENT", "HOLD", "REJECT", "COUNT", "UNPLANNED_RECEIPT", "MOVE", "SCRAP", "DEVIATION"]),
       code: str(1, 40),
       description: str(1, 200),
       active: bool,

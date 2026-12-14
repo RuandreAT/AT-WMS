@@ -30,6 +30,7 @@ const TONE: Record<string, "ok" | "warn" | "danger" | "info" | "muted"> = {
   PARTIAL: "info",
   PLANNED: "muted",
   MIXED: "info",
+  DEVIATION: "warn",
   FILLING: "info",
   STAGED: "info",
   IN_PROCESS: "info",

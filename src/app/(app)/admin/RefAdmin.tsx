@@ -8,7 +8,7 @@ import { AdminTabs } from "./AdminTabs";
 type Kind = "suppliers" | "customers" | "containers" | "reasons";
 type Row = Record<string, unknown> & { _id: { toHexString(): string }; code: string; active: boolean };
 
-const CATEGORIES = ["ADJUSTMENT", "HOLD", "REJECT", "COUNT", "UNPLANNED_RECEIPT", "MOVE", "SCRAP"];
+const CATEGORIES = ["ADJUSTMENT", "HOLD", "REJECT", "COUNT", "UNPLANNED_RECEIPT", "MOVE", "SCRAP", "DEVIATION"];
 
 function fields(kind: Kind, r?: Row): FieldSpec[] {
   const s = (k: string) => (r?.[k] as string | undefined) ?? "";
