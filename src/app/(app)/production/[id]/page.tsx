@@ -10,6 +10,7 @@ import { can } from "@/lib/auth/permissions";
 import { pageCtxWith } from "@/lib/page";
 import { siteSettings } from "@/domain/context";
 import { deviationReasons } from "@/domain/deviations";
+import { stagedForFilter } from "@/domain/staging";
 import { signOffProblems, verifyProblems } from "@/domain/production";
 
 const STEPS = ["PLANNED", "RELEASED", "IN_PROGRESS", "MIXED", "VERIFIED", "FILLING", "COMPLETED"];
@@ -27,7 +28,7 @@ export default async function MoPage({ params }: { params: Promise<{ id: string 
     c.genealogy.find({ refId: mo._id, kind: "CONSUME" }).sort({ at: 1 }).toArray(),
     c.items.find({ type: "FG", bulkItemId: mo.productItemId, active: true }).toArray(),
     c.lpns.find({ _id: { $in: mo.fills.flatMap((f) => f.lpnIds) } }).sort({ code: 1 }).toArray(),
-    c.lpns.find({ "reservedFor.refId": mo._id, status: "STAGED" }).toArray(),
+    c.lpns.find(stagedForFilter(mo._id)).toArray(),
   ]);
   const [settings, reasons] = await Promise.all([siteSettings(ctx), deviationReasons(ctx)]);
   const lots = await c.lots.find({ _id: { $in: inputs.map((i) => i.inputLotId) } }, { projection: { supplierBatch: 1, supplierName: 1 } }).toArray();
@@ -179,11 +180,12 @@ export default async function MoPage({ params }: { params: Promise<{ id: string 
             <Card title={`Scan materials into ${mo.tankCode}`}>
               <ScanBox
                 url={`/api/production/${mo._id}/consume`}
-                label="LPN being added to the tank"
-                qtyLabel="Qty (blank = all)"
+                label="Bag label or LPN being added to the tank"
+                placeholder="Scan bag or LPN"
+                qtyLabel="Qty added (blank = one bag)"
                 describe="{qty} {uom} from {lpnCode} into {bulkLotCode}. {lineConsumed} of {lineRequired} {uom} added."
               />
-              <p className="mt-2 text-[12px] text-ink-600">The QC gate checks every scan: quarantined, held, rejected or expired material is refused and logged, and so is anything not in this recipe.</p>
+              <p className="mt-2 text-[12px] text-ink-600">Scan the label on each bag as it goes in (one bag per scan), or scan the pallet label and enter the quantity. The QC gate checks every scan: quarantined, held, rejected or expired material is refused and logged, and so is anything not in this recipe.</p>
             </Card>
           )}
           <Card title="Materials" pad={false}>
@@ -336,7 +338,7 @@ export default async function MoPage({ params }: { params: Promise<{ id: string 
                 ["Actual", fmt.qty(mo.actualQty, mo.uom)],
                 ["Operator sign-off", mo.operatorSignOff ? `${mo.operatorSignOff.name}, ${fmt.dateTime(mo.operatorSignOff.at, tz)}` : null],
                 ["Supervisor verified", mo.supervisorVerification ? `${mo.supervisorVerification.name}, ${fmt.dateTime(mo.supervisorVerification.at, tz)}` : null],
-                ["Staged now", staged.length ? `${staged.length} LPNs` : null],
+                ["Staged now", staged.length ? staged.map((l) => l.code).join(", ") : null],
                 ["Notes", mo.notes],
               ]}
             />

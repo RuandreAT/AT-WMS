@@ -3,14 +3,15 @@ import { ObjectId } from "mongodb";
 import { col } from "@/db/collections";
 import type { PrintJobDoc } from "@/db/types";
 import type { Ctx } from "@/domain/context";
-import { locationLabel, lpnLabel, releasedLabel, sampleLabel, type LabelModel } from "@/domain/labels";
+import { bagQty, bagsOnPallet } from "@/domain/bags";
+import { bagLabels, locationLabel, lpnLabel, releasedLabel, sampleLabel, type LabelModel } from "@/domain/labels";
 
 const oid = (s: string | null) => (s && ObjectId.isValid(s) ? new ObjectId(s) : null);
 const MAX = 500;
 
 /**
  * Turns a print request (?receipt=, ?lpn=, ?lot=, ?mo=, ?sample=, ?location=, ?locations=ZONE|ALL,
- * ?released=lotId) into label models for this site.
+ * ?released=lotId, ?bags=LPN codes, ?receiptBags=receiptId) into label models for this site.
  */
 export async function loadLabels(ctx: Ctx, q: URLSearchParams): Promise<{ type: PrintJobDoc["labelType"]; labels: LabelModel[] }> {
   const c = col(ctx.db);
@@ -29,6 +30,38 @@ export async function loadLabels(ctx: Ctx, q: URLSearchParams): Promise<{ type: 
       return lot && item ? [lpnLabel(l, lot, item, siteName)] : [];
     });
   };
+
+  /** A label for every bag still on each pallet (bags already used are skipped). */
+  const bagLabelsFor = async (filter: Record<string, unknown>) => {
+    const lpns = await c.lpns.find({ siteId, status: { $in: ["RECEIVED", "STORED", "STAGED"] }, units: { $gt: 0 }, ...filter }).sort({ code: 1 }).limit(MAX).toArray();
+    const [lots, items, containers] = await Promise.all([
+      c.lots.find({ _id: { $in: lpns.map((l) => l.lotId) } }).toArray(),
+      c.items.find({ _id: { $in: lpns.map((l) => l.itemId) } }).toArray(),
+      c.containerTypes.find({ _id: { $in: lpns.flatMap((l) => (l.containerTypeId ? [l.containerTypeId] : [])) } }).toArray(),
+    ]);
+    const out: LabelModel[] = [];
+    for (const l of lpns) {
+      const lot = lots.find((x) => x._id.equals(l.lotId));
+      const item = items.find((x) => x._id.equals(l.itemId));
+      const ct = containers.find((x) => l.containerTypeId && x._id.equals(l.containerTypeId));
+      const perBag = bagQty(l, ct);
+      if (!lot || !item || !perBag) continue;
+      const total = bagsOnPallet(l);
+      const used = new Set(l.bagsUsed ?? []);
+      const bags = Array.from({ length: total }, (_, i) => i + 1).filter((n) => !used.has(n));
+      out.push(...bagLabels(l, lot, item, siteName, perBag, bags, total));
+      if (out.length >= MAX) break;
+    }
+    return out.slice(0, MAX);
+  };
+
+  const bagCodes = q.getAll("bags").flatMap((s) => s.split(",")).map((s) => s.trim().toUpperCase()).filter(Boolean);
+  if (bagCodes.length) return { type: "LPN", labels: await bagLabelsFor({ code: { $in: bagCodes } }) };
+  const receiptBags = oid(q.get("receiptBags"));
+  if (receiptBags) {
+    const r = await c.receipts.findOne({ _id: receiptBags, siteId });
+    return { type: "LPN", labels: r ? await bagLabelsFor({ _id: { $in: r.lines.flatMap((l) => l.lpnIds) } }) : [] };
+  }
 
   const receipt = oid(q.get("receipt"));
   if (receipt) {

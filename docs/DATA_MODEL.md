@@ -66,11 +66,11 @@ Separately, **holds** (`holds`) can be placed on a lot, an LPN or a location at 
 
 Release under concession (a failed check) is QC Manager only, with a written reason. With the site setting `separateReleaser` on, the inspector cannot also release.
 
-**LPN status:** `RECEIVED` (on the dock) → `STORED` → `STAGED` (at production staging or dispatch) → `CONSUMED` / `SHIPPED`; `IN_PROCESS` for the bulk in a tank; `EMPTY` after a split, merge or adjustment to zero; `VOID` if created in error.
+**LPN status:** `RECEIVED` (on the dock) → `STORED` → `STAGED` (at production staging or dispatch; production stages whole pallets, with each order's share in `reservations`, and they return to `STORED` afterwards on the same LPN) → `CONSUMED` / `SHIPPED`; `IN_PROCESS` for the bulk in a tank; `EMPTY` after a split, merge or adjustment to zero; `VOID` if created in error.
 
 **Purchase order:** `OPEN` → `CONFIRMED` → `IN_TRANSIT` → `AT_PORT` → `CUSTOMS` → `ARRIVED` → `PARTIALLY_RECEIVED` → `RECEIVED` → `CLOSED` (or `CANCELLED`). Each change is also a dated milestone in `milestones`, used for on-time reporting.
 
-**Production order:** `PLANNED` → `RELEASED` (FEFO allocation, pick tasks) → `IN_PROGRESS` (first material in the tank) → `MIXED` (operator sign-off) → `VERIFIED` (supervisor, a different person, password signature) → `FILLING` → `COMPLETED` (or `CANCELLED`).
+**Production order:** `PLANNED` → `RELEASED` (FEFO allocation, pick tasks) → `IN_PROGRESS` (first material in the tank) → `MIXED` (operator sign-off) → `VERIFIED` (supervisor, a different person, password signature; a supervisor can let a short line, a missing or failed check, or the four-eyes rule through as a recorded deviation in `deviations`) → `FILLING` → `COMPLETED` (or `CANCELLED`).
 
 **Sales order:** `OPEN` → `ALLOCATED` → `PICKING` → `PICKED` → `SHIPPED` (or `CANCELLED`).
 
@@ -269,7 +269,7 @@ _Generated from `src/db/schema.ts` by `npm run docs:data-model`. Do not edit by 
 | Field | Type | Required |
 |---|---|---|
 | `_id` | objectId | yes |
-| `category` | ADJUSTMENT \| HOLD \| REJECT \| COUNT \| UNPLANNED_RECEIPT \| MOVE \| SCRAP | yes |
+| `category` | ADJUSTMENT \| HOLD \| REJECT \| COUNT \| UNPLANNED_RECEIPT \| MOVE \| SCRAP \| DEVIATION | yes |
 | `code` | string | yes |
 | `description` | string | yes |
 | `active` | bool | yes |

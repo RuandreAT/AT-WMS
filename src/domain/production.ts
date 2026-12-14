@@ -21,9 +21,11 @@ import { codes } from "./codes";
 import { audit, DomainError, ledger, notFound, requirePerm, round3, siteSettings, stamp, type Ctx } from "./context";
 import { cancelPickTaskInTxn, allocateToTasks } from "./picking";
 import { assertUsable, evaluateGate, loadForGate } from "./qc-gate";
+import { bagQty, bagsOnPallet, parseBagCode } from "./bags";
 import { buildDeviation, wantsOverride, type OverrideInput } from "./deviations";
 import { eSign } from "./qc";
 import { createInspectionForLot, createPutawayTasks } from "./receiving";
+import { ownReservation, releaseStaged, stagedForFilter, withReservation } from "./staging";
 import { convert } from "./uom";
 
 const oid = (id: string, what: string) => {
@@ -167,6 +169,8 @@ export async function releaseProductionOrder(ctx: Ctx, id: string) {
 
 export interface ConsumeResult {
   lpnCode: string;
+  /** The bag number when a bag label was scanned. */
+  bag: number | null;
   qty: number;
   uom: string;
   bulkLotCode: string;
@@ -183,14 +187,25 @@ export async function consumeIntoTank(ctx: Ctx, id: string, input: { lpnCode: st
   if (!["RELEASED", "IN_PROGRESS"].includes(mo0.status)) {
     throw new DomainError("MO_STATE", `Materials can only be added while the order is released or in progress (it is ${mo0.status.toLowerCase()})`, 409);
   }
-  const loaded = await loadForGate(ctx, input.lpnCode);
-  const own = loaded.lpn.reservedFor?.refId.equals(mo0._id) ? loaded.lpn.allocatedQty : 0;
+  const scan = parseBagCode(input.lpnCode);
+  if (input.qty != null && !(input.qty > 0)) throw new DomainError("BAD_QTY", "Enter the quantity added to the tank");
+  const loaded = await loadForGate(ctx, scan.lpnCode);
+  const container = loaded.lpn.containerTypeId ? await c.containerTypes.findOne({ _id: loaded.lpn.containerTypeId }) : null;
+  const perBag = bagQty(loaded.lpn, container);
+  // The QC gate first, so a blocked scan is refused and logged whatever quantity was typed.
   await assertUsable(ctx, loaded, {
     action: "CONSUME",
     expectedItemIds: mo0.lines.map((l) => l.itemId),
-    requiredQty: Math.min(loaded.lpn.qty, input.qty ?? loaded.lpn.qty),
-    ownAllocation: own,
+    requiredQty: Math.min(loaded.lpn.qty, input.qty ?? perBag ?? loaded.lpn.qty),
+    ownAllocation: ownReservation(loaded.lpn, mo0._id),
   });
+  if (scan.bag != null && perBag == null && input.qty == null) {
+    throw new DomainError("QTY_REQUIRED", `${loaded.lpn.code} has no fixed bag size. Enter the quantity added.`, 400);
+  }
+  if (scan.bag == null && input.qty == null) {
+    throw new DomainError("QTY_REQUIRED", perBag ? `Enter the quantity added from ${loaded.lpn.code}, or scan the bag labels (one bag per scan)` : `Enter the quantity added from ${loaded.lpn.code}`, 400);
+  }
+  const wanted = round3(input.qty ?? perBag!);
 
   return withTransaction(ctx.db, async (session) => {
     const settings = await siteSettings(ctx, session);
@@ -200,20 +215,26 @@ export async function consumeIntoTank(ctx: Ctx, id: string, input: { lpnCode: st
     if (!lpn || !lot) throw notFound("LPN");
     const recheck = evaluateGate({ lpn, lot, location: loaded.location }, { siteId: ctx.site._id, action: "CONSUME", expectedItemIds: mo.lines.map((l) => l.itemId) });
     if (!recheck.ok) throw new DomainError(recheck.code, recheck.message, 409);
+    if (scan.bag != null) {
+      const total = bagsOnPallet(lpn);
+      if (total && scan.bag > total) throw new DomainError("BAG_NOT_ON_PALLET", `${lpn.code} had ${total} bags; there is no bag ${scan.bag}`, 409);
+      if (lpn.bagsUsed?.includes(scan.bag)) throw new DomainError("BAG_USED", `Bag ${scan.bag} of ${lpn.code} is already in a tank. Scan the next bag.`, 409);
+    }
 
     const line = mo.lines.find((l) => l.itemId.equals(lpn.itemId))!;
-    const mine = lpn.reservedFor?.refId.equals(mo._id) ? lpn.allocatedQty : 0;
+    const mine = ownReservation(lpn, mo._id);
     const free = round3(lpn.qty - lpn.allocatedQty + mine);
+    const qty = wanted;
     const outstanding = round3(line.requiredQty - line.consumedQty);
-    const qty = round3(input.qty ?? Math.min(free, Math.max(outstanding, 0)));
-    if (!(qty > 0)) throw new DomainError("LINE_COMPLETE", `${line.itemName} is already fully added (${line.consumedQty} of ${line.requiredQty} ${line.uom})`, 409);
-    if (qty > free + 1e-9) throw new DomainError("INSUFFICIENT_QTY", `${lpn.code} only has ${free} ${lpn.uom} free`, 409);
+    if (!(outstanding > 1e-9)) throw new DomainError("LINE_COMPLETE", `${line.itemName} is already fully added (${line.consumedQty} of ${line.requiredQty} ${line.uom})`, 409);
+    if (qty > lpn.qty + 1e-9) throw new DomainError("INSUFFICIENT_QTY", `${lpn.code} only has ${lpn.qty} ${lpn.uom} left`, 409);
+    if (qty > free + 1e-9) throw new DomainError("INSUFFICIENT_QTY", `${lpn.code} only has ${free} ${lpn.uom} free; the rest is held for another order`, 409);
     const tol = Math.max(line.tolerancePct, settings.consumeTolerancePct);
     const after = round3(line.consumedQty + qty);
     if (after > line.requiredQty * (1 + tol / 100) + 1e-9) {
       throw new DomainError(
         "OVER_CONSUMPTION",
-        `That would put ${after} ${line.uom} of ${line.itemName} in the tank. The recipe needs ${line.requiredQty} ${line.uom} (±${tol}%). Split the LPN and add only what is needed.`,
+        `That would put ${after} ${line.uom} of ${line.itemName} in the tank. The recipe needs ${line.requiredQty} ${line.uom} (±${tol}%). Add only what is still needed: ${outstanding} ${line.uom}.`,
         409,
       );
     }
@@ -300,16 +321,29 @@ export async function consumeIntoTank(ctx: Ctx, id: string, input: { lpnCode: st
       bulkLpnCode = (await c.lpns.findOne({ _id: bulkLpnId! }, { session }))?.code ?? null;
     }
 
-    // ---- take the material out of the LPN
+    // ---- take the material out of the LPN (same LPN; the rest stays on it)
     const newQty = round3(lpn.qty - qty);
-    const newAlloc = round3(Math.max(0, lpn.allocatedQty - Math.min(qty, mine)));
+    const used = round3(Math.min(qty, mine));
+    const order = { refType: "PRODUCTION_ORDER" as const, refId: mo._id, refCode: mo.code };
+    const reservations = newQty === 0 ? [] : withReservation(lpn, order, -used);
+    const newAlloc = round3(Math.max(0, lpn.allocatedQty - used));
+    const fullBag = scan.bag != null && perBag != null && qty + 1e-9 >= perBag;
+    const bagsUsed = fullBag ? [...(lpn.bagsUsed ?? []), scan.bag!].sort((a, b) => a - b) : lpn.bagsUsed ?? null;
+    const units = lpn.units == null ? null : perBag ? Math.max(0, Math.ceil(newQty / perBag - 1e-9)) : lpn.units;
     const res = await c.lpns.updateOne(
       { _id: lpn._id, version: lpn.version },
       {
         $set: {
           qty: newQty,
           allocatedQty: Math.min(newAlloc, newQty),
-          ...(newQty === 0 ? { status: "CONSUMED" as const, reservedFor: null } : {}),
+          units,
+          bagsUsed,
+          ...(lpn.reservations || reservations.length ? { reservations } : {}),
+          ...(newQty === 0
+            ? { status: "CONSUMED" as const, reservedFor: null }
+            : reservations.length
+              ? { reservedFor: { refType: reservations[0].refType, refId: reservations[0].refId, refCode: reservations[0].refCode } }
+              : {}),
           updatedAt: now,
         },
         $inc: { version: 1 },
@@ -317,7 +351,6 @@ export async function consumeIntoTank(ctx: Ctx, id: string, input: { lpnCode: st
       { session },
     );
     if (!res.modifiedCount) throw new DomainError("CONFLICT", `${lpn.code} changed just now. Scan it again.`, 409);
-    if (newQty > 0 && lpn.status === "STAGED") warnings.push(`${newQty} ${lpn.uom} is left on ${lpn.code}. Return it to storage.`);
 
     const edge: GenealogyDoc = {
       _id: new ObjectId(),
@@ -380,8 +413,18 @@ export async function consumeIntoTank(ctx: Ctx, id: string, input: { lpnCode: st
       { session },
     );
     if (!upd.modifiedCount) throw new DomainError("CONFLICT", "The order changed just now. Scan again.", 409);
-    await audit(ctx, { action: "CONSUMED", entityType: "PRODUCTION_ORDER", entityId: mo._id, entityCode: mo.code, details: { lpn: lpn.code, lot: lot.code, qty, bulk: bulkLotCode } }, session);
-    return { lpnCode: lpn.code, qty, uom: lpn.uom, bulkLotCode: bulkLotCode!, lineConsumed: after, lineRequired: line.requiredQty, warnings };
+
+    // Line done: pallets of this material held for the order go back to storage, same LPN.
+    const lineDone = after >= line.requiredQty * (1 - tol / 100) - 1e-9;
+    if (lineDone) {
+      const stagedHere = await c.lpns.find({ ...stagedForFilter(mo._id), itemId: line.itemId }, { session, projection: { _id: 1 } }).toArray();
+      const back = stagedHere.length ? await releaseStaged(ctx, order, session, { lpnIds: stagedHere.map((x) => x._id) }) : [];
+      for (const code of back) warnings.push(`${line.itemName} is complete. Take ${code} back to storage: a putaway task is on the scanner.`);
+    } else if (newQty > 0 && lpn.status === "STAGED") {
+      warnings.push(`${newQty} ${lpn.uom} left on ${lpn.code}${units ? ` (${units} bags)` : ""}. ${round3(line.requiredQty - after)} ${line.uom} still to add.`);
+    }
+    await audit(ctx, { action: "CONSUMED", entityType: "PRODUCTION_ORDER", entityId: mo._id, entityCode: mo.code, details: { lpn: lpn.code, bag: scan.bag, lot: lot.code, qty, bulk: bulkLotCode } }, session);
+    return { lpnCode: lpn.code, bag: scan.bag, qty, uom: lpn.uom, bulkLotCode: bulkLotCode!, lineConsumed: after, lineRequired: line.requiredQty, warnings };
   });
 }
 
@@ -495,7 +538,11 @@ export async function operatorSignOff(ctx: Ctx, id: string, input: { actualQty: 
       { session },
     );
     if (!res.modifiedCount) throw new DomainError("CONFLICT", "The order changed just now. Check it and sign off again.", 409);
-    await audit(ctx, { action: "MO_OPERATOR_SIGNOFF", entityType: "PRODUCTION_ORDER", entityId: mo._id, entityCode: mo.code, details: { actualQty: qty } }, session);
+    // Nothing more goes into this tank: open picks stop and staged pallets go back to storage.
+    const open = await c.tasks.find({ refId: mo._id, type: "PICK", status: { $in: ["OPEN", "IN_PROGRESS"] } }, { session }).toArray();
+    for (const t of open) await cancelPickTaskInTxn(ctx, t, session);
+    const returned = await releaseStaged(ctx, { refId: mo._id, refCode: mo.code }, session);
+    await audit(ctx, { action: "MO_OPERATOR_SIGNOFF", entityType: "PRODUCTION_ORDER", entityId: mo._id, entityCode: mo.code, details: { actualQty: qty, returned } }, session);
     if (deviation) {
       await audit(ctx, { action: "MO_DEVIATION", entityType: "PRODUCTION_ORDER", entityId: mo._id, entityCode: mo.code, details: { stage: deviation.stage, reason: deviation.reasonCode, note: deviation.note, items: deviation.items, approvedBy: deviation.approvedBy.name } }, session);
     }
@@ -751,6 +798,7 @@ export async function completeProductionOrder(ctx: Ctx, id: string, input: { not
     }
     const open = await c.tasks.find({ refId: mo._id, type: "PICK", status: { $in: ["OPEN", "IN_PROGRESS"] } }, { session }).toArray();
     for (const t of open) await cancelPickTaskInTxn(ctx, t, session);
+    await releaseStaged(ctx, { refId: mo._id, refCode: mo.code }, session);
     await c.productionOrders.updateOne(
       { _id: mo._id },
       { $set: { status: "COMPLETED", updatedAt: now }, $push: { events: { status: "COMPLETED", at: now, by: ctx.user.name, note: bulk && bulk.qty > 0 ? `Loss ${bulk.qty} ${bulk.uom}${input.note ? `: ${input.note}` : ""}` : input.note ?? undefined } }, $inc: { version: 1 } },
@@ -769,18 +817,15 @@ export async function cancelProductionOrder(ctx: Ctx, id: string, input: { reaso
     if (!["PLANNED", "RELEASED"].includes(mo.status)) throw new DomainError("MO_STATE", "Only orders that have not started can be cancelled", 409);
     const open = await c.tasks.find({ refId: mo._id, type: "PICK", status: { $in: ["OPEN", "IN_PROGRESS"] } }, { session }).toArray();
     for (const t of open) await cancelPickTaskInTxn(ctx, t, session);
-    // Anything already staged goes back to normal stock (and back to storage by a move task).
-    await c.lpns.updateMany(
-      { "reservedFor.refId": mo._id, status: "STAGED" },
-      { $set: { status: "STORED", reservedFor: null, allocatedQty: 0, updatedAt: new Date() }, $inc: { version: 1 } },
-      { session },
-    );
+    // Anything already staged goes back to normal stock, with a putaway task back to storage.
+    const returned = await releaseStaged(ctx, { refId: mo._id, refCode: mo.code }, session);
     const now = new Date();
     await c.productionOrders.updateOne(
       { _id: mo._id },
       { $set: { status: "CANCELLED", updatedAt: now }, $push: { events: { status: "CANCELLED", at: now, by: ctx.user.name, note: input.reason } }, $inc: { version: 1 } },
       { session },
     );
-    await audit(ctx, { action: "MO_CANCELLED", entityType: "PRODUCTION_ORDER", entityId: mo._id, entityCode: mo.code, details: { reason: input.reason } }, session);
+    await audit(ctx, { action: "MO_CANCELLED", entityType: "PRODUCTION_ORDER", entityId: mo._id, entityCode: mo.code, details: { reason: input.reason, returned } }, session);
+    return { returned };
   });
 }

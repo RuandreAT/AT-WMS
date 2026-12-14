@@ -138,6 +138,22 @@ The nightly job (Vercel › project › Logs, filter `nightly housekeeping`) mar
 3. Hold the affected finished-goods batches the same way.
 4. When decided: Inventory › Batches › the batch › Change QC status (REJECTED or RELEASED), with your password as signature.
 
+### Raw materials for a production order (whole pallets, bag labels)
+
+1. **Receiving:** after the pallet labels, print **Bag labels** (on the receipt, or on the LPN page later). Every bag gets a label with the pallet's LPN and its own bag number (`LPN-AUDB-00000004-B07`); bags already used are left out of a reprint. Bag labels work for pallets received with a fixed-size container type such as `BAG25KG`; for another bag size, add a container type (Admin › Reference data) and choose it at receipt.
+2. **Release to floor:** pick tasks go to the warehouse and the picking slip prints. The picker takes the **whole pallet** to staging; the LPN never changes. Only the order's quantity is reserved on it.
+3. **At the tank:** scan the label on each bag as it goes in: one scan adds one bag, and the same bag cannot be scanned twice. For a part bag, a drum or an IBC, type the quantity, then scan the pallet or bag label. A pallet scan with no quantity is refused.
+4. **Afterwards:** when the line is complete (or at sign-off, cancel or completion), the pallet is released back to stock with what is left on it, still on the same LPN, and a putaway task takes it back to storage.
+
+### Deviations at sign-off and verification
+
+When a material is short, a check is missing or out of specification, or no second person can verify, a supervisor can let the batch through as a **deviation**:
+
+- **Operator sign-off › Sign off with deviation:** choose a reason, write a note, and the approving supervisor enters their username and password.
+- **Verify with deviation:** for a failed check not already accepted at sign-off, or to verify a batch you signed off yourself (the four-eyes check is waived and recorded).
+
+Only roles with `production.override` can approve: administrator, site manager and production supervisor. Each deviation is on the order, the printed batch record and the audit log. Reasons are the reason codes in category `DEVIATION`. Built-in ones are used until set-up has been run again after this release; once it has, Admin › Reference data › Reason codes can add more.
+
 ### Customer complaint or recall
 
 Traceability › scan the LPN or type the batch number from the can or IBC › **Back**: the raw-material batches, supplier batches, POs and suppliers that went in. Then **Forward** from a suspect raw batch to find every other product and customer it reached. Print the page as the recall report.

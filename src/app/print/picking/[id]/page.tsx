@@ -20,7 +20,7 @@ export default async function PrintPicking({ params }: { params: Promise<{ id: s
   const tasks = await c.tasks.find({ refId: mo._id, type: "PICK", status: { $ne: "CANCELLED" } }).toArray();
   const [locations, lpns, lots, items] = await Promise.all([
     c.locations.find({ _id: { $in: tasks.flatMap((t) => (t.fromLocationId ? [t.fromLocationId] : [])) } }, { projection: { sequence: 1 } }).toArray(),
-    c.lpns.find({ _id: { $in: tasks.flatMap((t) => (t.lpnId ? [t.lpnId] : [])) } }, { projection: { qty: 1, uom: 1 } }).toArray(),
+    c.lpns.find({ _id: { $in: tasks.flatMap((t) => (t.lpnId ? [t.lpnId] : [])) } }, { projection: { qty: 1, uom: 1, units: 1 } }).toArray(),
     c.lots.find({ _id: { $in: tasks.flatMap((t) => (t.lotId ? [t.lotId] : [])) } }, { projection: { expiryDate: 1 } }).toArray(),
     c.items.find({ _id: { $in: tasks.flatMap((t) => (t.itemId ? [t.itemId] : [])) } }, { projection: { dgGroup: 1, dgClass: 1, unNumber: 1 } }).toArray(),
   ]);
@@ -89,7 +89,7 @@ export default async function PrintPicking({ params }: { params: Promise<{ id: s
               const item = t.itemId ? itemBy.get(t.itemId.toHexString()) : undefined;
               const dg = item && item.dgGroup !== "GENERAL" ? [item.dgClass && `Class ${item.dgClass}`, item.unNumber && (/^UN/i.test(item.unNumber) ? item.unNumber : `UN${item.unNumber}`), item.dgGroup.toLowerCase()].filter(Boolean).join(" · ") : null;
               const done = t.status === "DONE";
-              // Only while the pallet is still whole: after the pick its quantity has changed.
+              // The order needs part of the pallet: the whole pallet goes to staging on its own LPN.
               const part = !done && lpn && t.qty != null && t.qty < lpn.qty - 1e-9;
               return (
                 <tr key={t._id.toHexString()} style={done ? { color: "#777" } : undefined}>
@@ -105,7 +105,12 @@ export default async function PrintPicking({ params }: { params: Promise<{ id: s
                   <td>{fmt.date(lot?.expiryDate, tz)}</td>
                   <td>
                     <strong>{fmt.qty(t.qty, t.uom)}</strong>
-                    {part && <div style={{ fontSize: "8pt", fontWeight: 700 }}>Part pallet: split from {fmt.qty(lpn.qty, lpn.uom)}</div>}
+                    {part && (
+                      <div style={{ fontSize: "8pt", fontWeight: 700 }}>
+                        Take the whole pallet ({fmt.qty(lpn.qty, lpn.uom)}
+                        {lpn.units ? `, ${lpn.units} bags` : ""}). Same LPN; the rest comes back to storage.
+                      </div>
+                    )}
                   </td>
                   <td>{done ? `${fmt.qty(t.qtyDone, t.uom)}, ${t.completedBy?.name ?? ""}` : ""}</td>
                 </tr>

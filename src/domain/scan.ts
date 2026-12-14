@@ -4,6 +4,7 @@
  */
 import { col } from "@/db/collections";
 import type { LotDoc, LpnDoc, QcStatus } from "@/db/types";
+import { parseBagCode } from "./bags";
 import { evaluateGate } from "./qc-gate";
 import type { Ctx } from "./context";
 
@@ -34,7 +35,11 @@ export async function resolveScan(ctx: Ctx, raw: string): Promise<ScanResult> {
   const siteId = ctx.site._id;
   if (!code) return { kind: "UNKNOWN", code };
 
-  const lpn = await c.lpns.findOne({ code, siteId });
+  const bag = parseBagCode(code);
+  const lpn = await c.lpns.findOne({ code: bag.lpnCode, siteId });
+  if (lpn && bag.bag != null && lpn.bagsUsed?.includes(bag.bag)) {
+    return { kind: "LPN", code, id: lpn._id.toHexString(), title: `${lpn.itemName} · bag ${bag.bag}`, verdict: "INFO", qcStatus: lpn.qcStatus, message: `Bag ${bag.bag} of ${lpn.code} is already in a tank` };
+  }
   if (lpn) {
     const lot = await c.lots.findOne({ _id: lpn.lotId });
     const [location, holdsActive] = await Promise.all([
@@ -47,7 +52,7 @@ export async function resolveScan(ctx: Ctx, raw: string): Promise<ScanResult> {
       kind: "LPN",
       code,
       id: lpn._id.toHexString(),
-      title: lpn.itemName,
+      title: bag.bag != null ? `${lpn.itemName} · bag ${bag.bag}` : lpn.itemName,
       verdict: terminal ? "INFO" : gate?.ok ? "USABLE" : lpn.qcStatus === "QUARANTINE" && !holdsActive ? "WAIT" : "BLOCKED",
       qcStatus: lpn.qcStatus,
       blockCode: gate && !gate.ok ? gate.code : undefined,

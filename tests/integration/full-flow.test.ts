@@ -260,12 +260,15 @@ describe("production: pick, consume, mix, verify, fill", () => {
     expect(ok).toHaveLength(1);
     const picked = (ok[0] as PromiseFulfilledResult<Awaited<ReturnType<typeof confirmPick>>>).value;
     expect(picked.qty).toBe(600);
-    expect(picked.split).toBe(true); // 600 of the 1000 kg bag goes to staging as a new LPN
+    // Production takes the whole pallet to staging on the same LPN; 600 kg of it is for the order.
+    expect(picked.split).toBe(false);
+    expect(picked.pickedLpnCode).toBe(state.cn1);
     const staged = (await c().lpns.findOne({ code: picked.pickedLpnCode }))!;
     expect(staged.status).toBe("STAGED");
     expect(staged.locationCode).toBe("STG-PROD-01");
-    expect(staged.reservedFor?.refId.toHexString()).toBe(state.mo);
-    expect((await c().lpns.findOne({ code: state.cn1 }))!.qty).toBe(400);
+    expect(staged.qty).toBe(1000);
+    expect(staged.allocatedQty).toBe(600);
+    expect(staged.reservations?.map((r) => [r.refId.toHexString(), r.qty])).toEqual([[state.mo, 600]]);
     state.cnStaged = picked.pickedLpnCode;
 
     for (const t of await c().tasks.find({ refId: new ObjectId(state.mo), type: "PICK", status: "OPEN" }).toArray()) {
@@ -276,19 +279,39 @@ describe("production: pick, consume, mix, verify, fill", () => {
 
   it("consumes the staged materials into the tank and starts the bulk batch", async () => {
     await rejects(consumeIntoTank(w.as.prodOperator, state.mo, { lpnCode: state.cnQ }), "LOT_QUARANTINE");
-    const first = await consumeIntoTank(w.as.prodOperator, state.mo, { lpnCode: state.cnStaged });
+    // A pallet scan needs the quantity: nothing is assumed.
+    await rejects(consumeIntoTank(w.as.prodOperator, state.mo, { lpnCode: state.cnStaged }), "QTY_REQUIRED");
+    await rejects(consumeIntoTank(w.as.prodOperator, state.mo, { lpnCode: state.cnStaged, qty: 700 }), "OVER_CONSUMPTION");
+    const first = await consumeIntoTank(w.as.prodOperator, state.mo, { lpnCode: state.cnStaged, qty: 600 });
     expect(first.qty).toBe(600);
     expect(first.bulkLotCode).toMatch(/^AUDB-B-\d{6}-\d{3}$/);
-    await consumeIntoTank(w.as.prodOperator, state.mo, { lpnCode: state.D_BAP });
-    await consumeIntoTank(w.as.prodOperator, state.mo, { lpnCode: state.L_PRO });
+    // Line complete: the rest of the pallet goes back to storage on the same LPN.
+    expect(first.warnings.join(" ")).toContain(`Take ${state.cnStaged} back to storage`);
+    const back = (await c().lpns.findOne({ code: state.cnStaged }))!;
+    expect(back).toMatchObject({ qty: 400, allocatedQty: 0, status: "STORED", reservations: [], reservedFor: null });
+    expect(await c().tasks.countDocuments({ lpnId: back._id, type: "PUTAWAY", status: "OPEN" })).toBe(1);
+
+    // Boric acid: 40 bags of 25 kg with bag labels. One scan = one bag; the last 5 kg is typed.
+    const bap = (await c().lpns.findOne({ code: state.D_BAP }))!;
+    expect(bap.units).toBe(40);
+    const bag = await consumeIntoTank(w.as.prodOperator, state.mo, { lpnCode: `${state.D_BAP}-B07` });
+    expect(bag).toMatchObject({ bag: 7, qty: 25 });
+    await rejects(consumeIntoTank(w.as.prodOperator, state.mo, { lpnCode: `${state.D_BAP}-B07`, qty: 5 }), "BAG_USED");
+    await rejects(consumeIntoTank(w.as.prodOperator, state.mo, { lpnCode: `${state.D_BAP}-B41`, qty: 5 }), "BAG_NOT_ON_PALLET");
+    await rejects(consumeIntoTank(w.as.prodOperator, state.mo, { lpnCode: `${state.D_BAP}-B08` }), "OVER_CONSUMPTION");
+    await consumeIntoTank(w.as.prodOperator, state.mo, { lpnCode: state.D_BAP, qty: 5 });
+    const bapAfter = (await c().lpns.findOne({ code: state.D_BAP }))!;
+    expect(bapAfter).toMatchObject({ qty: 970, units: 39, bagsUsed: [7], status: "STORED" });
+
+    await consumeIntoTank(w.as.prodOperator, state.mo, { lpnCode: state.L_PRO, qty: 1 });
     const mo = (await c().productionOrders.findOne({ _id: new ObjectId(state.mo) }))!;
     expect(mo.status).toBe("IN_PROGRESS");
     expect(mo.lines.every((l) => l.consumedQty === l.requiredQty)).toBe(true);
-    expect((await c().lpns.findOne({ code: state.cnStaged }))!.status).toBe("CONSUMED");
+    expect(await c().lpns.countDocuments({ status: "STAGED", "reservations.refId": mo._id })).toBe(0);
     const bulk = (await c().lpns.findOne({ _id: mo.bulkLpnId! }))!;
     expect(bulk.locationCode).toBe("TNK-01");
     expect(bulk.status).toBe("IN_PROCESS");
-    expect(await c().genealogy.countDocuments({ refId: mo._id, kind: "CONSUME" })).toBe(3);
+    expect(await c().genealogy.countDocuments({ refId: mo._id, kind: "CONSUME" })).toBe(4);
   });
 
   it("records in-process checks, operator sign-off and supervisor verification", async () => {
@@ -392,7 +415,7 @@ describe("data integrity", () => {
       .toArray();
     const byId = new Map(sums.map((s) => [s._id.toHexString(), Math.round(s.total * 1000) / 1000]));
     const lpns = await c().lpns.find({}).toArray();
-    expect(lpns.length).toBeGreaterThan(10);
+    expect(lpns.length).toBeGreaterThanOrEqual(10); // production picks keep the pallet LPN, no splits
     for (const l of lpns) {
       const expected = l.status === "SHIPPED" ? 0 : l.qty;
       expect([l.code, byId.get(l._id.toHexString()) ?? 0]).toEqual([l.code, expected]);

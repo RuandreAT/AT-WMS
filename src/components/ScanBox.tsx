@@ -80,9 +80,9 @@ export function ScanBox({
           </div>
         </label>
         {qtyLabel && (
-          <label className="block w-36">
+          <label className="block w-44">
             <span className="caps mb-1 block">{qtyLabel}</span>
-            <input className="input" type="number" step="any" min={0} value={qty} onChange={(e) => setQty(e.target.value)} placeholder="All" />
+            <input className="input" type="number" step="any" min={0} value={qty} onChange={(e) => setQty(e.target.value)} />
           </label>
         )}
         <button className="btn btn-primary" disabled={busy || !code.trim()}>

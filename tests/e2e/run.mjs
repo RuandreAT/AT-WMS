@@ -542,7 +542,12 @@ async function main() {
       await visit(m, "/m/consume");
       await scan(m, S.cnQ);
       assert(/QUARANTINE/.test(await verdict(m)), "quarantined LPN refused at the tank");
+      // Whole pallets are staged: the scanner needs the quantity that goes into the tank.
+      const order = await db.collection("production_orders").findOne({ code: { $regex: "^MO-" } });
       for (const code of S.staged) {
+        const lpn = await db.collection("lpns").findOne({ code });
+        const line = order.lines.find((l) => l.itemCode === lpn.itemCode);
+        await m.locator('input[type="number"]').fill(String(line.requiredQty - line.consumedQty));
         await scan(m, code);
         const v = await verdict(m);
         assert(/ADDED TO TNK-01/.test(v), `${code}: ${v}`);

@@ -47,6 +47,11 @@ export default async function LpnPage({ params }: { params: Promise<{ code: stri
             <a className="btn btn-ghost" href={`/print/labels?lpn=${lpn.code}`} target="_blank" rel="noreferrer">
               <Printer size={15} /> Label
             </a>
+            {live && (lpn.units ?? 0) > 0 && (
+              <a className="btn btn-ghost" href={`/print/labels?bags=${lpn.code}`} target="_blank" rel="noreferrer">
+                <Printer size={15} /> Bag labels
+              </a>
+            )}
             {live && (can(role, "move") || can(role, "putaway")) && (
               <Action
                 label={lpn.status === "RECEIVED" ? "Put away" : "Move"}
@@ -125,7 +130,13 @@ export default async function LpnPage({ params }: { params: Promise<{ code: stri
               ["AT batch", <Link key="l" className="link mono" href={`/inventory/lots/${lpn.lotId}`}>{lpn.lotCode}</Link>],
               ["Supplier batch", lot?.supplierBatch],
               ["Quantity", fmt.qty(lpn.qty, lpn.uom)],
-              ["Reserved", lpn.allocatedQty ? `${fmt.qty(lpn.allocatedQty, lpn.uom)}${lpn.reservedFor ? ` for ${lpn.reservedFor.refCode}` : ""}` : null],
+              [
+                "Reserved",
+                lpn.allocatedQty
+                  ? `${fmt.qty(lpn.allocatedQty, lpn.uom)}${lpn.reservations?.length ? ` for ${lpn.reservations.map((r) => `${r.refCode} (${fmt.qty(r.qty, lpn.uom)})`).join(", ")}` : lpn.reservedFor ? ` for ${lpn.reservedFor.refCode}` : ""}`
+                  : null,
+              ],
+              ["Bags used", lpn.bagsUsed?.length ? `${lpn.bagsUsed.length} (bag ${lpn.bagsUsed.join(", ")})` : null],
               ["Packaging", lpn.containerCode ? `${lpn.units ? `${lpn.units} × ` : ""}${lpn.containerCode}` : null],
               ["Location", <Link key="loc" className="link mono" href={`/inventory/locations/${lpn.locationCode}`}>{lpn.locationCode}</Link>],
               ["Expiry", fmt.date(lot?.expiryDate, tz)],

@@ -523,6 +523,8 @@ export interface LpnDoc {
    * total of these plus any allocation for picks not yet made.
    */
   reservations?: LpnReservation[] | null;
+  /** Bag numbers (from the bag labels) already added to a tank. */
+  bagsUsed?: number[] | null;
   source: "RECEIPT" | "PRODUCTION" | "FILL" | "SPLIT";
   sourceRefId?: ObjectId | null;
   createdAt: Date;
