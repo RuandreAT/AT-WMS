@@ -39,7 +39,7 @@ Generate the random values with `openssl rand -base64 32`.
 
 ### 3.2 App (Vercel)
 
-1. Vercel › Add New › Project › import `RuandreRoux/AT-WMS`. Framework: Next.js (detected). Leave build settings as default.
+1. Vercel › Add New › Project › import `RuandreAT/AT-WMS`. Framework: Next.js (detected). Leave build settings as default.
 2. Settings › Environment Variables: add the variables from section 2 for **Production** (and Preview if you use preview deployments against a separate database).
 3. Storage › Create › **Blob** (access: Public) › connect it to `at-wms`. This adds `BLOB_STORE_ID`. Redeploy so the app picks it up.
 4. `vercel.json` already pins functions to `syd1` and registers the nightly cron.
