@@ -3,6 +3,7 @@ import type { ObjectId } from "mongodb";
 import { col } from "@/db/collections";
 import { escapeRegex } from "@/domain/context";
 import { Card, PageHeader, Pill, Table } from "@/components/ui";
+import { FilterSelect } from "@/components/FilterSelect";
 import { pageCtx, sp } from "@/lib/page";
 import { InventoryTabs } from "../InventoryTabs";
 
@@ -49,12 +50,12 @@ export default async function Locations({ searchParams }: { searchParams: Promis
       <InventoryTabs current="/inventory/locations" />
       <form className="mb-3 flex flex-wrap items-center gap-2">
         <input className="input max-w-xs" name="q" defaultValue={q} placeholder="Location code" />
-        <select className="input w-44" name="zone" defaultValue={zone}>
+        <FilterSelect className="input w-44" name="zone" defaultValue={zone}>
           <option value="">All zones</option>
           {zones.sort().map((z) => (
             <option key={z}>{z}</option>
           ))}
-        </select>
+        </FilterSelect>
         <label className="flex items-center gap-2 text-[13px]">
           <input type="checkbox" className="check" name="empty" value="1" defaultChecked={empty} /> Empty only
         </label>

@@ -15,6 +15,7 @@ import { codes } from "./codes";
 import { audit, DomainError, ledger, notFound, requirePerm, round3, siteSettings, stamp, type Ctx } from "./context";
 import { splitInTxn } from "./inventory";
 import { assertUsable, evaluateGate, loadForGate } from "./qc-gate";
+import { withReservation } from "./staging";
 
 export interface AllocationRequest {
   refType: "PRODUCTION_ORDER" | "SALES_ORDER";
@@ -136,8 +137,15 @@ export async function confirmPick(ctx: Ctx, input: PickInput): Promise<PickResul
   if (!same && !settings.allowLotSubstitution) {
     throw new DomainError("WRONG_LPN", `Scan ${task.lpnCode}. This site does not allow picking a different pallet.`, 409);
   }
+  // Production takes whole pallets: one already in this order's staging (picked for another
+  // order) is picked where it stands. The gate still checks QC, holds and expiry.
+  const wholePallet = task.refType === "PRODUCTION_ORDER";
+  const alreadyStaged = wholePallet && loaded.lpn.status === "STAGED";
+  if (alreadyStaged && task.toLocationId && !loaded.lpn.locationId.equals(task.toLocationId)) {
+    throw new DomainError("LPN_STAGED_ELSEWHERE", `${loaded.lpn.code} is in ${loaded.lpn.locationCode} for ${loaded.lpn.reservedFor?.refCode ?? "another order"}. Pick it once it is back in storage.`, 409);
+  }
   await assertUsable(ctx, loaded, {
-    action: "PICK",
+    action: alreadyStaged ? "CONSUME" : "PICK",
     expectedItemIds: [task.itemId!],
     requiredQty: Math.min(remaining, loaded.lpn.qty),
     ownAllocation: same ? remaining : 0,
@@ -157,7 +165,8 @@ export async function confirmPick(ctx: Ctx, input: PickInput): Promise<PickResul
     const lot = await c.lots.findOne({ _id: loaded.lot._id }, { session });
     if (!lpn || !lot) throw notFound("LPN");
     // Re-check on fresh data inside the transaction: nothing slips through between scan and save.
-    const recheck = evaluateGate({ lpn, lot, location: loaded.location }, { siteId: ctx.site._id, action: "PICK", expectedItemIds: [t.itemId!] });
+    const staged = wholePallet && lpn.status === "STAGED";
+    const recheck = evaluateGate({ lpn, lot, location: loaded.location }, { siteId: ctx.site._id, action: staged ? "CONSUME" : "PICK", expectedItemIds: [t.itemId!] });
     if (!recheck.ok) throw new DomainError(recheck.code, recheck.message, 409);
 
     const own = t.lpnId && lpn._id.equals(t.lpnId) ? rem : 0;
@@ -173,39 +182,76 @@ export async function confirmPick(ctx: Ctx, input: PickInput): Promise<PickResul
       throw new DomainError("WRONG_DESTINATION", `Take it to ${t.toLocationCode}, not ${dest.code}`, 409);
     }
 
-    // Release the reservation this pick uses up.
-    if (own > 0) {
-      await c.lpns.updateOne({ _id: lpn._id }, { $inc: { allocatedQty: -Math.min(qty, own), version: 1 } }, { session });
-      lpn.allocatedQty = round3(lpn.allocatedQty - Math.min(qty, own));
-      lpn.version += 1;
-    } else if (t.lpnId) {
-      await c.lpns.updateOne(
-        { _id: t.lpnId },
-        [{ $set: { allocatedQty: { $max: [0, { $round: [{ $subtract: ["$allocatedQty", qty] }, 3] }] }, version: { $add: ["$version", 1] } } }],
-        { session },
-      );
-    }
-
-    const reservedFor = { refType: t.refType as "PRODUCTION_ORDER" | "SALES_ORDER", refId: t.refId!, refCode: t.refCode! };
     let picked: LpnDoc;
     let split = false;
-    if (qty + 1e-9 >= lpn.qty) {
+    if (wholePallet) {
+      // The whole pallet goes to staging on its own LPN. This order's share of it is reserved
+      // for the tank; the rest stays on the same LPN and comes back to storage afterwards.
+      const order = { refType: "PRODUCTION_ORDER" as const, refId: t.refId!, refCode: t.refCode! };
+      if (own === 0 && t.lpnId) {
+        // A different pallet than suggested: hand back the reservation on the suggested one.
+        await c.lpns.updateOne(
+          { _id: t.lpnId },
+          [{ $set: { allocatedQty: { $max: [0, { $round: [{ $subtract: ["$allocatedQty", qty] }, 3] }] }, version: { $add: ["$version", 1] } } }],
+          { session },
+        );
+      }
+      const reservations = withReservation(lpn, order, qty);
+      const allocatedQty = round3(lpn.allocatedQty - Math.min(qty, own) + qty);
+      const first = reservations[0];
       const res = await c.lpns.updateOne(
         { _id: lpn._id, version: lpn.version },
-        { $set: { status: "STAGED", locationId: dest._id, locationCode: dest.code, allocatedQty: lpn.qty, reservedFor, updatedAt: new Date() }, $inc: { version: 1 } },
+        {
+          $set: {
+            status: "STAGED",
+            locationId: dest._id,
+            locationCode: dest.code,
+            allocatedQty: Math.min(allocatedQty, lpn.qty),
+            reservations,
+            reservedFor: { refType: first.refType, refId: first.refId, refCode: first.refCode },
+            updatedAt: new Date(),
+          },
+          $inc: { version: 1 },
+        },
         { session },
       );
       if (!res.modifiedCount) throw new DomainError("CONFLICT", `${lpn.code} changed just now. Scan it again.`, 409);
       picked = { ...lpn, status: "STAGED", locationId: dest._id, locationCode: dest.code };
+      if (lpn.qty > qty + 1e-9) warnings.push(`Whole pallet ${lpn.code} (${lpn.qty} ${lpn.uom}) to ${dest.code}: ${qty} ${lpn.uom} is for ${t.refCode}. Enter what goes into the tank when adding it.`);
     } else {
-      const child = await splitInTxn(ctx, lpn, qty, session, `Picked for ${t.refCode}`);
-      await c.lpns.updateOne(
-        { _id: child._id },
-        { $set: { status: "STAGED", locationId: dest._id, locationCode: dest.code, allocatedQty: qty, reservedFor }, $inc: { version: 1 } },
-        { session },
-      );
-      picked = { ...child, status: "STAGED", locationId: dest._id, locationCode: dest.code };
-      split = true;
+      // Release the reservation this pick uses up.
+      if (own > 0) {
+        await c.lpns.updateOne({ _id: lpn._id }, { $inc: { allocatedQty: -Math.min(qty, own), version: 1 } }, { session });
+        lpn.allocatedQty = round3(lpn.allocatedQty - Math.min(qty, own));
+        lpn.version += 1;
+      } else if (t.lpnId) {
+        await c.lpns.updateOne(
+          { _id: t.lpnId },
+          [{ $set: { allocatedQty: { $max: [0, { $round: [{ $subtract: ["$allocatedQty", qty] }, 3] }] }, version: { $add: ["$version", 1] } } }],
+          { session },
+        );
+      }
+
+      const reservedFor = { refType: t.refType as "PRODUCTION_ORDER" | "SALES_ORDER", refId: t.refId!, refCode: t.refCode! };
+      if (qty + 1e-9 >= lpn.qty) {
+        const res = await c.lpns.updateOne(
+          { _id: lpn._id, version: lpn.version },
+          { $set: { status: "STAGED", locationId: dest._id, locationCode: dest.code, allocatedQty: lpn.qty, reservedFor, updatedAt: new Date() }, $inc: { version: 1 } },
+          { session },
+        );
+        if (!res.modifiedCount) throw new DomainError("CONFLICT", `${lpn.code} changed just now. Scan it again.`, 409);
+        picked = { ...lpn, status: "STAGED", locationId: dest._id, locationCode: dest.code };
+      } else {
+        // Customer orders: the part pallet leaves on its own, so it gets its own LPN and label.
+        const child = await splitInTxn(ctx, lpn, qty, session, `Picked for ${t.refCode}`);
+        await c.lpns.updateOne(
+          { _id: child._id },
+          { $set: { status: "STAGED", locationId: dest._id, locationCode: dest.code, allocatedQty: qty, reservedFor }, $inc: { version: 1 } },
+          { session },
+        );
+        picked = { ...child, status: "STAGED", locationId: dest._id, locationCode: dest.code };
+        split = true;
+      }
     }
 
     await ledger(
@@ -220,7 +266,7 @@ export async function confirmPick(ctx: Ctx, input: PickInput): Promise<PickResul
           itemId: picked.itemId,
           itemCode: picked.itemCode,
           qtyDelta: 0,
-          qtyAfter: qty,
+          qtyAfter: wholePallet ? lpn.qty : qty,
           uom: picked.uom,
           fromLocationId: lpn.locationId,
           fromLocationCode: lpn.locationCode,
@@ -231,7 +277,7 @@ export async function confirmPick(ctx: Ctx, input: PickInput): Promise<PickResul
           refType: t.refType,
           refId: t.refId,
           refCode: t.refCode,
-          note: warnings.join(" ") || null,
+          note: [wholePallet ? `Whole pallet staged; ${qty} ${picked.uom} for ${t.refCode}` : null, ...warnings].filter(Boolean).join(" ") || null,
         },
       ],
       session,

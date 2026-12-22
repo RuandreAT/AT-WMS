@@ -156,6 +156,39 @@ export default async function PrintBatch({ params }: { params: Promise<{ id: str
           ))}
         </tbody>
       </table>
+      {(mo.deviations ?? []).length > 0 && (
+        <>
+          <h2>Deviations</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>Stage</th>
+                <th>Reason</th>
+                <th>What was let through</th>
+                <th>Note</th>
+                <th>Approved by (e-signature)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {mo.deviations!.map((d, i) => (
+                <tr key={i}>
+                  <td>{d.stage === "SIGN_OFF" ? "Operator sign-off" : "Supervisor verify"}</td>
+                  <td>
+                    {d.reasonCode}
+                    <div>{d.reasonText}</div>
+                  </td>
+                  <td>{d.items.join("; ")}</td>
+                  <td>{d.note}</td>
+                  <td>
+                    {d.approvedBy.name}, {fmt.dateTime(d.at, tz)}
+                    {d.fourEyesWaived && <div>Four-eyes check waived</div>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
       <h2>Sign-off</h2>
       <table>
         <tbody>

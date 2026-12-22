@@ -4,6 +4,7 @@ import { DG_GROUPS, ITEM_TYPES, UOMS } from "@/db/types";
 import { escapeRegex } from "@/domain/context";
 import { Action } from "@/components/forms";
 import { Card, PageHeader, Pill, Table } from "@/components/ui";
+import { FilterSelect } from "@/components/FilterSelect";
 import { pageCtxWith, sp } from "@/lib/page";
 import { AdminTabs } from "../AdminTabs";
 
@@ -57,12 +58,12 @@ export default async function Items({ searchParams }: { searchParams: Promise<Re
       <AdminTabs current="/admin/items" />
       <form className="mb-3 flex flex-wrap items-center gap-2">
         <input className="input max-w-xs" name="q" defaultValue={q} placeholder="Code, name, financial code" />
-        <select className="input w-36" name="type" defaultValue={type}>
+        <FilterSelect className="input w-36" name="type" defaultValue={type}>
           <option value="">All types</option>
           {ITEM_TYPES.map((t) => (
             <option key={t}>{t}</option>
           ))}
-        </select>
+        </FilterSelect>
         <label className="flex items-center gap-2 text-[13px]">
           <input type="checkbox" className="check" name="flagged" value="1" defaultChecked={flagged} /> Flagged for cleanup
         </label>

@@ -9,6 +9,7 @@
  */
 import bwipjs from "bwip-js/node";
 import type { ItemDoc, LocationDoc, LotDoc, LpnDoc, SampleDoc } from "@/db/types";
+import { bagCode } from "./bags";
 
 export type BarcodeKind = "code128" | "qrcode" | "datamatrix";
 
@@ -32,7 +33,7 @@ export interface LabelField {
 }
 
 export interface LabelModel {
-  kind: "LPN" | "LOCATION" | "SAMPLE" | "FG";
+  kind: "LPN" | "LOCATION" | "SAMPLE" | "FG" | "BAG";
   code: string; // what the barcode encodes
   title: string;
   subtitle?: string;
@@ -75,6 +76,34 @@ export function lpnLabel(lpn: LpnDoc, lot: LotDoc, item: ItemDoc, siteName: stri
     dg: dgOf(item),
     footer: `${siteName} · Scan to check status before use`,
   };
+}
+
+/**
+ * One label per bag on a pallet: the pallet's LPN plus the bag number, so a bag carried to the
+ * tank can be scanned on its own. No QC banner: a bag label stays on after QC release, and the
+ * scan shows the live status.
+ */
+export function bagLabels(lpn: LpnDoc, lot: LotDoc, item: ItemDoc, siteName: string, perBag: number | null, bags: number[], total: number): LabelModel[] {
+  return bags.map((n) => {
+    const fields: LabelField[] = [
+      { label: "Item", value: item.code },
+      { label: "AT batch", value: lot.code, big: true },
+    ];
+    if (lot.supplierBatch) fields.push({ label: "Supplier batch", value: lot.supplierBatch });
+    fields.push({ label: "Bag", value: `${n} of ${total}`, big: true });
+    if (perBag) fields.push({ label: "Bag weight", value: qty(perBag, lpn.uom) });
+    fields.push({ label: "Pallet LPN", value: lpn.code });
+    fields.push({ label: "Expiry", value: d(lot.expiryDate) });
+    return {
+      kind: "BAG" as const,
+      code: bagCode(lpn.code, n),
+      title: item.name,
+      subtitle: `BAG ${n} of ${total}`,
+      fields,
+      dg: dgOf(item),
+      footer: `${siteName} · Scan at the tank: one scan = one bag`,
+    };
+  });
 }
 
 export function locationLabel(loc: LocationDoc): LabelModel {

@@ -89,6 +89,9 @@ export function ReceiveForm(props: {
           <a className="btn btn-primary" href={`/print/labels?receipt=${result.receipt._id}`} target="_blank" rel="noreferrer">
             <Printer size={15} /> Print LPN labels
           </a>
+          <a className="btn btn-ghost" href={`/print/labels?receiptBags=${result.receipt._id}`} target="_blank" rel="noreferrer">
+            <Printer size={15} /> Bag labels
+          </a>
           <a className="btn btn-ghost" href={`/api/labels/zpl?receipt=${result.receipt._id}`}>
             ZPL for Zebra
           </a>

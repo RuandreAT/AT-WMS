@@ -1,42 +1,35 @@
 import Link from "next/link";
+import type { ObjectId } from "mongodb";
 import { col } from "@/db/collections";
-import { Action } from "@/components/forms";
 import { Card, fmt, PageHeader, Pill, Table } from "@/components/ui";
 import { can } from "@/lib/auth/permissions";
 import { pageCtx } from "@/lib/page";
 import { InventoryTabs } from "../InventoryTabs";
+import { NewCount, type CountLocation } from "./NewCount";
 
 export const metadata = { title: "Cycle counts" };
 
 export default async function Counts() {
   const ctx = await pageCtx();
   const c = col(ctx.db);
-  const [counts, zones] = await Promise.all([
+  const canCount = can(ctx.user.role, "count");
+  const [counts, locations, stock] = await Promise.all([
     c.cycleCounts.find({ siteId: ctx.site._id }).sort({ createdAt: -1 }).limit(100).toArray(),
-    c.locations.distinct("zone", { siteId: ctx.site._id, active: true }),
+    canCount
+      ? c.locations.find({ siteId: ctx.site._id, active: true }, { projection: { code: 1, name: 1, zone: 1 } }).sort({ sequence: 1, code: 1 }).toArray()
+      : Promise.resolve([]),
+    canCount
+      ? c.lpns.aggregate<{ _id: ObjectId; n: number }>([{ $match: { siteId: ctx.site._id, status: { $in: ["RECEIVED", "STORED", "STAGED"] } } }, { $group: { _id: "$locationId", n: { $sum: 1 } } }]).toArray()
+      : Promise.resolve([]),
   ]);
+  const lpnsAt = new Map(stock.map((s) => [s._id.toHexString(), s.n]));
+  const countLocations: CountLocation[] = locations.map((l) => ({ code: l.code, name: l.name, zone: l.zone, lpns: lpnsAt.get(l._id.toHexString()) ?? 0 }));
   return (
     <>
       <PageHeader
         title="Cycle counts"
         subtitle="Blind counts by location. Counters don't see the expected quantity; variances post to the ledger only when a supervisor approves."
-        actions={
-          can(ctx.user.role, "count") && (
-            <Action
-              label="New count"
-              className="btn btn-primary"
-              url="/api/counts"
-              title="New cycle count"
-              intro={`List the locations to count, separated by spaces or commas. Zones here: ${zones.sort().join(", ")}.`}
-              fields={[
-                { name: "locationCodes", label: "Locations", type: "textarea", required: true, placeholder: "RM-A-01-1 RM-A-01-2 RM-A-02-1" },
-                { name: "blind", label: "Blind count (hide expected quantities)", type: "checkbox", defaultValue: true },
-              ]}
-              submitLabel="Create"
-              redirect="/inventory/counts/{_id}"
-            />
-          )
-        }
+        actions={canCount && <NewCount locations={countLocations} />}
       />
       <InventoryTabs current="/inventory/counts" />
       <Card pad={false}>

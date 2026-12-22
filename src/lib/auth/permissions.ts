@@ -20,6 +20,7 @@ export const PERMISSIONS = [
   "production.plan",
   "production.execute",
   "production.verify",
+  "production.override",
   "inventory.adjust",
   "inventory.adjust.approve",
   "count",
@@ -47,7 +48,7 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
   QC_INSPECTOR: [...VIEW, "qc.inspect", "labels.print", "move"],
   QC_MANAGER: [...VIEW, "qc.inspect", "qc.release", "qc.concession", "hold.manage", "spec.manage", "labels.print", "move", "audit.view"],
   PRODUCTION_OPERATOR: [...VIEW, ...FLOOR, "production.execute"],
-  PRODUCTION_SUPERVISOR: [...VIEW, ...FLOOR, "production.plan", "production.execute", "production.verify", "ship.approve", "count.approve"],
+  PRODUCTION_SUPERVISOR: [...VIEW, ...FLOOR, "production.plan", "production.execute", "production.verify", "production.override", "ship.approve", "count.approve"],
   VIEWER: [...VIEW],
 };
 

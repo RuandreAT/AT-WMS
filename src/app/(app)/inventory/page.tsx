@@ -3,6 +3,7 @@ import type { ObjectId } from "mongodb";
 import { col } from "@/db/collections";
 import { escapeRegex } from "@/domain/context";
 import { Card, fmt, PageHeader, Pill, Table } from "@/components/ui";
+import { FilterSelect } from "@/components/FilterSelect";
 import { pageCtx, sp } from "@/lib/page";
 import { InventoryTabs } from "./InventoryTabs";
 
@@ -74,12 +75,12 @@ export default async function Inventory({ searchParams }: { searchParams: Promis
       <InventoryTabs current="/inventory" />
       <form className="mb-3 flex flex-wrap gap-2">
         <input className="input max-w-xs" name="q" defaultValue={q} placeholder="Search item" />
-        <select className="input w-40" name="type" defaultValue={type}>
+        <FilterSelect className="input w-40" name="type" defaultValue={type}>
           <option value="">All types</option>
           {["RAW", "PACKAGING", "BULK", "FG"].map((t) => (
             <option key={t}>{t}</option>
           ))}
-        </select>
+        </FilterSelect>
         <button className="btn btn-ghost">Filter</button>
       </form>
       <Card pad={false}>

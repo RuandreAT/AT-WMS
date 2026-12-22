@@ -236,7 +236,11 @@ export async function createCount(ctx: Ctx, input: { locationCodes: string[]; bl
   const codesWanted = [...new Set(input.locationCodes.map(norm))];
   if (!codesWanted.length) throw new DomainError("NO_LOCATIONS", "Choose locations to count");
   const locations = await c.locations.find({ siteId: ctx.site._id, code: { $in: codesWanted } }).sort({ sequence: 1 }).toArray();
-  if (locations.length !== codesWanted.length) throw new DomainError("LOCATION_NOT_FOUND", "Some locations were not found");
+  if (locations.length !== codesWanted.length) {
+    const found = new Set(locations.map((l) => l.code));
+    const missing = codesWanted.filter((code) => !found.has(code));
+    throw new DomainError("LOCATION_NOT_FOUND", `No location ${missing.slice(0, 5).join(", ")}${missing.length > 5 ? ` and ${missing.length - 5} more` : ""} at ${ctx.site.code}`);
+  }
   const lpns = await c.lpns.find({ siteId: ctx.site._id, locationId: { $in: locations.map((l) => l._id) }, status: { $in: ["RECEIVED", "STORED", "STAGED"] } }).toArray();
   const lines: CountLine[] = [];
   for (const loc of locations) {

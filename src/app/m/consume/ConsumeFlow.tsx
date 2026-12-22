@@ -31,10 +31,10 @@ export function ConsumeFlow({ orders }: { orders: MoView[] }) {
     if (!mo) return;
     setBusy(true);
     try {
-      const r = await api<{ lpnCode: string; qty: number; uom: string; bulkLotCode: string; lineConsumed: number; lineRequired: number; warnings: string[] }>(`/api/production/${mo.id}/consume`, {
+      const r = await api<{ lpnCode: string; bag: number | null; qty: number; uom: string; bulkLotCode: string; lineConsumed: number; lineRequired: number; warnings: string[] }>(`/api/production/${mo.id}/consume`, {
         json: { lpnCode: code, qty: qty === "" ? null : Number(qty) },
       });
-      fb.ok(`ADDED TO ${mo.tankCode}`, `${r.qty} ${r.uom} from ${r.lpnCode} into batch ${r.bulkLotCode}.`, `Line total ${r.lineConsumed} of ${r.lineRequired} ${r.uom}.`, ...r.warnings);
+      fb.ok(`ADDED TO ${mo.tankCode}`, `${r.bag != null ? `Bag ${r.bag}: ` : ""}${r.qty} ${r.uom} from ${r.lpnCode} into batch ${r.bulkLotCode}.`, `Line total ${r.lineConsumed} of ${r.lineRequired} ${r.uom}.`, ...r.warnings);
       setQty("");
       router.refresh();
     } catch (e) {
@@ -90,10 +90,11 @@ export function ConsumeFlow({ orders }: { orders: MoView[] }) {
         })}
       </div>
       <label className="block">
-        <span className="caps mb-1 block">Qty added (blank = whole LPN)</span>
+        <span className="caps mb-1 block">Qty added</span>
         <input className="input h-12 text-[18px]" type="number" inputMode="decimal" step="any" min={0} value={qty} onChange={(e) => setQty(e.target.value)} />
+        <span className="mt-1 block text-[12px] text-ink-600">Scan a bag label with this blank: one bag is added per scan. Scanning a pallet label needs the quantity.</span>
       </label>
-      <ScanInput onScan={scan} busy={busy} placeholder="Scan LPN" />
+      <ScanInput onScan={scan} busy={busy} placeholder="Scan bag or LPN" />
       {orders.length > 1 && (
         <button className="btn btn-ghost w-full justify-center" onClick={() => (fb.clear(), setMoId(null))}>
           Other orders

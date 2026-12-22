@@ -1,6 +1,7 @@
 import { col } from "@/db/collections";
 import { escapeRegex } from "@/domain/context";
 import { Card, fmt, PageHeader, Pill, Table } from "@/components/ui";
+import { FilterSelect } from "@/components/FilterSelect";
 import { pageCtxWith, sp } from "@/lib/page";
 
 export const metadata = { title: "Audit log" };
@@ -32,12 +33,12 @@ export default async function Audit({ searchParams }: { searchParams: Promise<Re
       />
       <form className="mb-3 flex flex-wrap gap-2">
         <input className="input max-w-xs" name="q" defaultValue={q} placeholder="Code, user or action" />
-        <select className="input w-60" name="action" defaultValue={action}>
+        <FilterSelect className="input w-60" name="action" defaultValue={action}>
           <option value="">All actions</option>
           {actions.sort().map((a) => (
             <option key={a}>{a}</option>
           ))}
-        </select>
+        </FilterSelect>
         <button className="btn btn-ghost">Filter</button>
       </form>
       <Card pad={false}>

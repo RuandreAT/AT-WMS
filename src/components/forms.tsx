@@ -117,12 +117,23 @@ export function Fields({ fields, values, set }: { fields: FieldSpec[]; values: V
 
 export function Modal({ title, onClose, children, wide }: { title: ReactNode; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  // Callers pass a new onClose on every render; keep the latest without re-running the effects.
+  const close = useRef(onClose);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    ref.current?.querySelector<HTMLElement>("input,select,textarea,button")?.focus();
-    return () => window.removeEventListener("keydown", onKey);
+    close.current = onClose;
   }, [onClose]);
+  // Focus the first field once, when the dialog opens. Running this on every render pulled the
+  // cursor out of whatever box the user was typing in.
+  useEffect(() => {
+    const first = body.current?.querySelector<HTMLElement>("input:not([type=hidden]):not([disabled]),select:not([disabled]),textarea:not([disabled]),button:not([disabled])");
+    (first ?? ref.current?.querySelector<HTMLElement>("button"))?.focus();
+  }, []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close.current();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-ink-900/40 px-3 py-10" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div ref={ref} role="dialog" aria-modal="true" className={`rise-in w-full ${wide ? "max-w-3xl" : "max-w-lg"} rounded-xl bg-white shadow-modal`}>
@@ -132,7 +143,9 @@ export function Modal({ title, onClose, children, wide }: { title: ReactNode; on
             <X size={16} />
           </button>
         </div>
-        <div className="px-5 py-4">{children}</div>
+        <div ref={body} className="px-5 py-4">
+          {children}
+        </div>
       </div>
     </div>
   );
@@ -154,6 +167,8 @@ export interface ActionProps {
   redirect?: string;
   /** Show this message after success (`{key}` placeholders allowed). */
   success?: string;
+  /** With `success`: a link offered next to Close, e.g. a document to print (`{key}` placeholders allowed). */
+  successLink?: { label: string; href: string };
   danger?: boolean;
   wide?: boolean;
   disabled?: boolean;
@@ -162,13 +177,14 @@ export interface ActionProps {
 const fill = (tpl: string, data: unknown) => tpl.replace(/\{(\w+)\}/g, (_, k) => String((data as Record<string, unknown>)?.[k] ?? ""));
 
 /** A button that calls the API, optionally after a confirmation or a small form. */
-export function Action({ url, method = "POST", label, title, body, fields, confirm, intro, submitLabel, className = "btn btn-ghost", redirect, success, danger, wide, disabled }: ActionProps) {
+export function Action({ url, method = "POST", label, title, body, fields, confirm, intro, submitLabel, className = "btn btn-ghost", redirect, success, successLink, danger, wide, disabled }: ActionProps) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [values, setValues] = useState<Values>(() => initial(fields ?? []));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  const [doneLink, setDoneLink] = useState<string | null>(null);
   const needsDialog = !!fields?.length || !!confirm || !!intro;
 
   const run = async () => {
@@ -176,8 +192,10 @@ export function Action({ url, method = "POST", label, title, body, fields, confi
     setError(null);
     try {
       const res = await api(url, { method, json: { ...(body ?? {}), ...toBody(fields ?? [], values) } });
-      if (success) setDone(fill(success, res));
-      else setOpen(false);
+      if (success) {
+        setDone(fill(success, res));
+        setDoneLink(successLink ? fill(successLink.href, res) : null);
+      } else setOpen(false);
       if (redirect) router.push(fill(redirect, res));
       else router.refresh();
       setValues(initial(fields ?? []));
@@ -212,8 +230,13 @@ export function Action({ url, method = "POST", label, title, body, fields, confi
           {done ? (
             <div>
               <p className="text-[14px] text-ink-800">{done}</p>
-              <div className="mt-4 flex justify-end">
-                <button className="btn btn-primary" onClick={() => setOpen(false)}>
+              <div className="mt-4 flex justify-end gap-2">
+                {successLink && doneLink && (
+                  <a className="btn btn-primary" href={doneLink} target="_blank" rel="noreferrer">
+                    {successLink.label}
+                  </a>
+                )}
+                <button className={`btn ${successLink && doneLink ? "btn-ghost" : "btn-primary"}`} onClick={() => setOpen(false)}>
                   Close
                 </button>
               </div>

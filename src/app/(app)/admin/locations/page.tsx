@@ -4,6 +4,7 @@ import { DG_GROUPS, LOCATION_TYPES } from "@/db/types";
 import { escapeRegex } from "@/domain/context";
 import { Action } from "@/components/forms";
 import { Card, PageHeader, Pill, Table } from "@/components/ui";
+import { FilterSelect } from "@/components/FilterSelect";
 import { pageCtxWith, sp } from "@/lib/page";
 import { AdminTabs } from "../AdminTabs";
 
@@ -68,12 +69,12 @@ export default async function AdminLocations({ searchParams }: { searchParams: P
       <AdminTabs current="/admin/locations" />
       <form className="mb-3 flex flex-wrap gap-2">
         <input className="input max-w-xs" name="q" defaultValue={q} placeholder="Code" />
-        <select className="input w-48" name="zone" defaultValue={zone}>
+        <FilterSelect className="input w-48" name="zone" defaultValue={zone}>
           <option value="">All zones</option>
           {zones.sort().map((z) => (
             <option key={z}>{z}</option>
           ))}
-        </select>
+        </FilterSelect>
         <button className="btn btn-ghost">Filter</button>
         <a className="btn btn-ghost" download href="/api/export/locations">
           Export CSV

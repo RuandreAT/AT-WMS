@@ -3,6 +3,7 @@ import { col } from "@/db/collections";
 import { TXN_TYPES } from "@/db/types";
 import { escapeRegex } from "@/domain/context";
 import { Card, fmt, PageHeader, Pill, Table } from "@/components/ui";
+import { FilterSelect } from "@/components/FilterSelect";
 import { pageCtx, sp } from "@/lib/page";
 import { InventoryTabs } from "../InventoryTabs";
 
@@ -35,12 +36,12 @@ export default async function Ledger({ searchParams }: { searchParams: Promise<R
       <InventoryTabs current="/inventory/ledger" />
       <form className="mb-3 flex flex-wrap gap-2">
         <input className="input max-w-xs" name="q" defaultValue={q} placeholder="LPN, batch, item, reference (starts with)" />
-        <select className="input w-44" name="type" defaultValue={type}>
+        <FilterSelect className="input w-44" name="type" defaultValue={type}>
           <option value="">All types</option>
           {TXN_TYPES.map((t) => (
             <option key={t}>{t}</option>
           ))}
-        </select>
+        </FilterSelect>
         <button className="btn btn-ghost">Filter</button>
       </form>
       <Card pad={false}>

@@ -31,6 +31,9 @@ export default async function ReceiptPage({ params }: { params: Promise<{ id: st
             <a className="btn btn-primary" href={`/print/labels?receipt=${r._id}`} target="_blank" rel="noreferrer">
               <Printer size={15} /> Print labels
             </a>
+            <a className="btn btn-ghost" href={`/print/labels?receiptBags=${r._id}`} target="_blank" rel="noreferrer">
+              <Printer size={15} /> Bag labels
+            </a>
             <a className="btn btn-ghost" href={`/api/labels/zpl?receipt=${r._id}`}>
               ZPL
             </a>
